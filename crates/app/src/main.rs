@@ -45,12 +45,15 @@ fn with_session<T>(
 fn summary(vault: &Vault) -> Result<serde_json::Value, String> {
     let conn = vault.conn();
     let notes: i64 = conn
-        .query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM notes WHERE trashed = 0", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let trashed: i64 = conn
+        .query_row("SELECT COUNT(*) FROM notes WHERE trashed = 1", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     let versions: i64 = conn
         .query_row("SELECT COUNT(*) FROM note_versions", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "notes": notes, "versions": versions }))
+    Ok(serde_json::json!({ "notes": notes, "trashed": trashed, "versions": versions }))
 }
 
 fn open_and_store(state: &AppState, vault: Vault) -> Result<serde_json::Value, String> {
@@ -261,6 +264,90 @@ fn create_note(state: State<AppState>, path: String, body: String) -> Result<ser
     })
 }
 
+#[tauri::command]
+fn autosave_note(state: State<AppState>, note_id: String, body: String) -> Result<serde_json::Value, String> {
+    with_session(&state, |vault| {
+        let changed = dtj_core::notes::autosave_note(vault, &note_id, &body).map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({ "changed": changed }))
+    })
+}
+
+#[tauri::command]
+fn list_note_versions(state: State<AppState>, note_id: String) -> Result<Vec<serde_json::Value>, String> {
+    with_session(&state, |vault| {
+        let list = dtj_core::versioning::list_versions(vault, &note_id).map_err(|e| e.to_string())?;
+        Ok(list
+            .into_iter()
+            .map(|v| {
+                serde_json::json!({
+                    "seq": v.seq,
+                    "createdTime": v.created_time,
+                    "triggerKind": v.trigger_kind,
+                    "name": v.name,
+                    "size": v.size,
+                })
+            })
+            .collect())
+    })
+}
+
+#[tauri::command]
+fn version_body(state: State<AppState>, note_id: String, seq: i64) -> Result<String, String> {
+    with_session(&state, |vault| {
+        dtj_core::versioning::version_body(vault, &note_id, seq).map_err(|e| e.to_string())
+    })
+}
+
+/// 历史版本 vs 当前正文；给了 to_seq 则对比两个版本
+#[tauri::command]
+fn diff_version(state: State<AppState>, note_id: String, seq: i64, to_seq: Option<i64>) -> Result<String, String> {
+    with_session(&state, |vault| {
+        match to_seq {
+            Some(to) => dtj_core::versioning::diff_versions(vault, &note_id, seq, to)
+                .map_err(|e| e.to_string()),
+            None => dtj_core::versioning::diff_version_to_current(vault, &note_id, seq)
+                .map_err(|e| e.to_string()),
+        }
+    })
+}
+
+/// 恢复历史版本（恢复本身生成新版本，历史永不丢失，无需确认）
+#[tauri::command]
+fn restore_version(state: State<AppState>, note_id: String, seq: i64) -> Result<serde_json::Value, String> {
+    with_session(&state, |vault| {
+        let new_seq = dtj_core::versioning::restore(vault, &note_id, seq).map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({ "newSeq": new_seq }))
+    })
+}
+
+#[tauri::command]
+fn delete_note(state: State<AppState>, note_id: String) -> Result<(), String> {
+    with_session(&state, |vault| {
+        dtj_core::notes::delete_note(vault, &note_id).map_err(|e| e.to_string())
+    })
+}
+
+#[tauri::command]
+fn restore_note(state: State<AppState>, note_id: String) -> Result<serde_json::Value, String> {
+    with_session(&state, |vault| {
+        let path = dtj_core::notes::restore_note(vault, &note_id).map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({ "path": path }))
+    })
+}
+
+#[tauri::command]
+fn list_trashed(state: State<AppState>) -> Result<Vec<serde_json::Value>, String> {
+    with_session(&state, |vault| {
+        let rows = dtj_core::notes::list_trashed(vault).map_err(|e| e.to_string())?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, path, title, updated)| {
+                serde_json::json!({ "id": id, "path": path, "title": title, "updated": updated })
+            })
+            .collect())
+    })
+}
+
 fn main() {
     let idle_secs: u64 = std::env::var("DTJ_IDLE_LOCK_SECS")
         .ok()
@@ -304,7 +391,15 @@ fn main() {
             read_note,
             search_notes,
             save_note,
-            create_note
+            create_note,
+            autosave_note,
+            list_note_versions,
+            version_body,
+            diff_version,
+            restore_version,
+            delete_note,
+            restore_note,
+            list_trashed
         ])
         .run(tauri::generate_context!())
         .expect("dtj-app 运行失败");

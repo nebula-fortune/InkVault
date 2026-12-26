@@ -89,3 +89,26 @@ pub fn restore(vault: &Vault, note_id: &str, seq: i64) -> Result<i64, VaultError
     search::update_note(vault, note_id)?;
     Ok(new_seq)
 }
+
+/// 两段文本的统一 diff（无文件头，上下文半径默认 3 行）
+pub fn unified_diff(a: &str, b: &str) -> String {
+    use similar::TextDiff;
+    TextDiff::from_lines(a, b).unified_diff().to_string()
+}
+
+/// 历史版本 vs 当前正文
+pub fn diff_version_to_current(vault: &Vault, note_id: &str, seq: i64) -> Result<String, VaultError> {
+    let old = version_body(vault, note_id, seq)?;
+    let current: String = vault
+        .conn()
+        .query_row("SELECT body FROM notes WHERE id = ?1", [note_id], |r| r.get(0))
+        .map_err(|_| VaultError::Other(format!("笔记不存在: {}", note_id)))?;
+    Ok(unified_diff(&old, &current))
+}
+
+/// 两个历史版本之间
+pub fn diff_versions(vault: &Vault, note_id: &str, seq_a: i64, seq_b: i64) -> Result<String, VaultError> {
+    let a = version_body(vault, note_id, seq_a)?;
+    let b = version_body(vault, note_id, seq_b)?;
+    Ok(unified_diff(&a, &b))
+}

@@ -3,7 +3,7 @@ use rusqlite::{params, Connection};
 use crate::crypto;
 use crate::error::VaultError;
 
-pub const SCHEMA_VERSION: &str = "1";
+pub const SCHEMA_VERSION: &str = "2";
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS notes (
     source_url TEXT NOT NULL DEFAULT '',
     created_time INTEGER NOT NULL DEFAULT 0,
     updated_time INTEGER NOT NULL DEFAULT 0,
-    imported_from TEXT NOT NULL DEFAULT ''
+    imported_from TEXT NOT NULL DEFAULT '',
+    trashed INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS resources_meta (
@@ -69,6 +70,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(note_id UNINDEXED, title
 
 pub fn init(conn: &Connection) -> Result<(), VaultError> {
     conn.execute_batch(SCHEMA_SQL)?;
+    migrate(conn)?;
     let kv: [(&str, String); 3] = [
         ("vault.format", SCHEMA_VERSION.to_string()),
         ("vault.created_at", crypto::now_ms().to_string()),
@@ -78,4 +80,59 @@ pub fn init(conn: &Connection) -> Result<(), VaultError> {
         conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)", params![k, v])?;
     }
     Ok(())
+}
+
+/// 就地迁移旧格式库到当前 schema（保持向后兼容）。建库与每次打开时都会调用。
+pub fn migrate(conn: &Connection) -> Result<(), VaultError> {
+    let fmt: String = conn
+        .query_row("SELECT value FROM meta WHERE key = 'vault.format'", [], |r| r.get(0))
+        .unwrap_or_else(|_| "1".to_string());
+    let fmt: u32 = fmt.parse().unwrap_or(1);
+    if fmt >= 2 {
+        return Ok(());
+    }
+    // v1 → v2：notes 增加 trashed 列（软删除）
+    let r = conn.execute_batch("ALTER TABLE notes ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0;");
+    if let Err(e) = r {
+        let msg = e.to_string();
+        if !msg.contains("duplicate column") {
+            return Err(VaultError::Other(format!("schema 迁移失败: {}", msg)));
+        }
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES ('vault.format', ?1)",
+        [SCHEMA_VERSION],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 模拟 v1 旧库：无 trashed 列、meta 格式=1，迁移后应补上列并升到 v2
+    #[test]
+    fn migrate_v1_to_v2() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE notes (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, title TEXT);
+            INSERT INTO meta(key, value) VALUES ('vault.format', '1');
+            INSERT INTO notes(id, path, title) VALUES ('n1', 'x.md', '旧库笔记');
+            "#,
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let cnt: i64 = conn
+            .query_row("SELECT COUNT(*) FROM notes WHERE trashed = 0", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cnt, 1);
+        let fmt: String = conn
+            .query_row("SELECT value FROM meta WHERE key = 'vault.format'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fmt, "2");
+        // 幂等
+        migrate(&conn).unwrap();
+    }
 }

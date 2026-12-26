@@ -247,6 +247,77 @@ fn create_edit_checkpoint() {
 }
 
 #[test]
+fn autosave_and_diff() {
+    let dir = TempDir::new().unwrap();
+    let vp = dir.path().join("v.dtj");
+    let (v, _) = Vault::create(&vp, "password123", false).unwrap();
+
+    let (id, _) = dtj_core::notes::create_note(&v, "工作/草稿", "A\nB\n").unwrap();
+
+    // 自动保存：更新正文与索引，但不产生版本
+    assert!(dtj_core::notes::autosave_note(&v, &id, "A\nB\nC\n").unwrap());
+    assert!(!dtj_core::notes::autosave_note(&v, &id, "A\nB\nC\n").unwrap()); // 无变化
+    let versions = dtj_core::versioning::list_versions(&v, &id).unwrap();
+    assert_eq!(versions.len(), 1); // 只有 create
+    let hits = dtj_core::search::search(&v, "B", 5).unwrap();
+    assert_eq!(hits.len(), 1); // 索引已跟着草稿更新
+
+    // 显式保存 → 版本 2
+    assert_eq!(dtj_core::notes::save_note(&v, &id, "A\nX\nC\n").unwrap(), 2);
+
+    // 版本 1 vs 当前：-B +X
+    let d = dtj_core::versioning::diff_version_to_current(&v, &id, 1).unwrap();
+    assert!(d.contains("-B") && d.contains("+X"));
+    // 两个版本之间：版本 1 vs 版本 2
+    let d2 = dtj_core::versioning::diff_versions(&v, &id, 1, 2).unwrap();
+    assert!(d2.contains("-B") && d2.contains("+X"));
+
+    // 恢复到版本 1 → 正文回 "A\nB\n"，生成版本 3
+    assert_eq!(dtj_core::versioning::restore(&v, &id, 1).unwrap(), 3);
+    let body: String =
+        v.conn().query_row("SELECT body FROM notes WHERE id = ?1", [&id], |r| r.get(0)).unwrap();
+    assert_eq!(body, "A\nB\n");
+}
+
+#[test]
+fn trash_flow() {
+    let dir = TempDir::new().unwrap();
+    let vp = dir.path().join("v.dtj");
+    let (v, _) = Vault::create(&vp, "password123", false).unwrap();
+
+    let (id, _) = dtj_core::notes::create_note(&v, "工作/删除我", "回收站测试内容XYZ").unwrap();
+
+    // 删除：列表排除、搜索排除、检查点跳过
+    dtj_core::notes::delete_note(&v, &id).unwrap();
+    let live: i64 = v
+        .conn()
+        .query_row("SELECT COUNT(*) FROM notes WHERE trashed = 0", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(live, 0);
+    let hits = dtj_core::search::search(&v, "XYZ", 5).unwrap();
+    assert_eq!(hits.len(), 0);
+    assert_eq!(dtj_core::notes::checkpoint(&v, "lock").unwrap(), 0);
+    assert_eq!(dtj_core::notes::list_trashed(&v).unwrap().len(), 1);
+
+    // 原路径释放：可新建同名笔记
+    let (_, _) = dtj_core::notes::create_note(&v, "工作/删除我", "新笔记").unwrap();
+
+    // 恢复 → 原路径被占 → 改名 "(已恢复)"
+    let fp = dtj_core::notes::restore_note(&v, &id).unwrap();
+    assert_eq!(fp, "工作/删除我 (已恢复).md");
+    assert_eq!(dtj_core::notes::list_trashed(&v).unwrap().len(), 0);
+
+    // 恢复后重新可搜索，历史版本保留
+    let hits = dtj_core::search::search(&v, "XYZ", 5).unwrap();
+    assert_eq!(hits.len(), 1);
+    let versions = dtj_core::versioning::list_versions(&v, &id).unwrap();
+    assert_eq!(versions.len(), 1);
+
+    // 再次恢复不在回收站的笔记 → 明确报错
+    assert!(dtj_core::notes::restore_note(&v, &id).is_err());
+}
+
+#[test]
 fn recovery_flow() {
     let dir = TempDir::new().unwrap();
     let vp = dir.path().join("v.dtj");

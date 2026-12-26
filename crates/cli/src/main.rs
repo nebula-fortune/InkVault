@@ -111,6 +111,38 @@ enum Cmd {
         /// 保管库文件
         path: PathBuf,
     },
+    /// 对比历史版本与当前正文（--to-seq 给出则对比两个版本），输出统一 diff
+    Diff {
+        /// 保管库文件
+        path: PathBuf,
+        /// 笔记 id 或路径
+        note: String,
+        /// 基准版本序号
+        #[arg(long)]
+        seq: i64,
+        /// 目标版本序号（省略时与当前正文对比）
+        #[arg(long)]
+        to_seq: Option<i64>,
+    },
+    /// 软删除笔记（移入回收站，可恢复，历史保留）
+    Delete {
+        /// 保管库文件
+        path: PathBuf,
+        /// 笔记 id 或路径
+        note: String,
+    },
+    /// 从回收站恢复笔记
+    UnDelete {
+        /// 保管库文件
+        path: PathBuf,
+        /// 笔记 id 或路径
+        note: String,
+    },
+    /// 列出回收站
+    Trash {
+        /// 保管库文件
+        path: PathBuf,
+    },
     /// 全文搜索
     Search {
         /// 保管库文件
@@ -305,15 +337,17 @@ fn run() -> Result<()> {
             let v = open_vault(&path)?;
             let c = v.conn();
             let one = |sql: &str| -> Result<i64> { Ok(c.query_row(sql, [], |r| r.get(0))?) };
-            let notes = one("SELECT COUNT(*) FROM notes")?;
+            let notes = one("SELECT COUNT(*) FROM notes WHERE trashed = 0")?;
+            let trashed: i64 = one("SELECT COUNT(*) FROM notes WHERE trashed = 1")?;
             let versions = one("SELECT COUNT(*) FROM note_versions")?;
             let blobs: i64 = one("SELECT COUNT(*) FROM blobs")?;
             let blob_bytes: i64 = one("SELECT COALESCE(SUM(size), 0) FROM blobs")?;
             let links = one("SELECT COUNT(*) FROM links")?;
             let revs = one("SELECT COUNT(*) FROM joplin_revisions_raw")?;
             let fts = one("SELECT COUNT(*) FROM notes_fts")?;
-            let body_bytes: i64 = one("SELECT COALESCE(SUM(LENGTH(body)), 0) FROM notes")?;
+            let body_bytes: i64 = one("SELECT COALESCE(SUM(LENGTH(body)), 0) FROM notes WHERE trashed = 0")?;
             println!("笔记:        {}", notes);
+            println!("回收站:      {}", trashed);
             println!("版本快照:    {}", versions);
             println!("附件 blob:   {} ({})", blobs, human_size(blob_bytes));
             println!("内部链接:    {}", links);
@@ -428,6 +462,42 @@ fn run() -> Result<()> {
             let v = open_vault(&path)?;
             let n = notes::checkpoint(&v, "lock")?;
             println!("检查点完成：{} 条笔记生成快照。", n);
+        }
+        Cmd::Diff { path, note, seq, to_seq } => {
+            let v = open_vault(&path)?;
+            let (id, p, _) = resolve_note(&v, &note)?;
+            let text = match to_seq {
+                Some(to) => dtj_core::versioning::diff_versions(&v, &id, seq, to)?,
+                None => dtj_core::versioning::diff_version_to_current(&v, &id, seq)?,
+            };
+            println!("{}：版本 #{} {}", p, seq, match to_seq {
+                Some(to) => format!("→ #{}", to),
+                None => "→ 当前".to_string(),
+            });
+            print!("{}", text);
+        }
+        Cmd::Delete { path, note } => {
+            let v = open_vault(&path)?;
+            let (id, p, _) = resolve_note(&v, &note)?;
+            notes::delete_note(&v, &id)?;
+            println!("已移入回收站: {}（用 trash / undelete 查看、恢复）", p);
+        }
+        Cmd::UnDelete { path, note } => {
+            let v = open_vault(&path)?;
+            let (id, _, _) = resolve_note(&v, &note)?;
+            let fp = notes::restore_note(&v, &id)?;
+            println!("已恢复: {}", fp);
+        }
+        Cmd::Trash { path } => {
+            let v = open_vault(&path)?;
+            let rows = notes::list_trashed(&v)?;
+            if rows.is_empty() {
+                println!("（回收站为空）");
+            }
+            for (id, p, t, up) in rows {
+                println!("{}  {}  {}", p, t, fmt_time(up));
+                println!("  id: {}", id);
+            }
         }
         Cmd::Search { path, query, limit } => {
             let v = open_vault(&path)?;

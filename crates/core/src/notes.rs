@@ -80,6 +80,25 @@ pub fn save_note(vault: &Vault, note_id: &str, new_body: &str) -> Result<i64, Va
     Ok(seq)
 }
 
+/// 自动保存草稿：更新当前正文与搜索索引，但**不生成版本**——版本里程碑由
+/// 显式保存（save_note）和检查点（checkpoint，锁定/空闲超时触发）产生。
+/// 返回是否有变化。
+pub fn autosave_note(vault: &Vault, note_id: &str, new_body: &str) -> Result<bool, VaultError> {
+    let conn = vault.conn();
+    let old: String = conn
+        .query_row("SELECT body FROM notes WHERE id = ?1", [note_id], |r| r.get(0))
+        .map_err(|_| VaultError::Other(format!("笔记不存在: {}", note_id)))?;
+    if old == new_body {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE notes SET body = ?2, updated_time = ?3 WHERE id = ?1",
+        params![note_id, new_body, crypto::now_ms()],
+    )?;
+    search::update_note(vault, note_id)?;
+    Ok(true)
+}
+
 /// 某条笔记最新版本的正文（无任何版本时 None）
 pub fn latest_version_body(vault: &Vault, note_id: &str) -> Result<Option<String>, VaultError> {
     let r: Result<Vec<u8>, rusqlite::Error> = vault.conn().query_row(
@@ -97,12 +116,77 @@ pub fn latest_version_body(vault: &Vault, note_id: &str) -> Result<Option<String
     }
 }
 
+/// 软删除：移入回收站（路径改写到 .__trash/ 前缀），从搜索索引移除，历史保留
+pub fn delete_note(vault: &Vault, note_id: &str) -> Result<(), VaultError> {
+    let conn = vault.conn();
+    let path: String = conn
+        .query_row(
+            "SELECT path FROM notes WHERE id = ?1 AND trashed = 0",
+            [note_id],
+            |r| r.get(0),
+        )
+        .map_err(|_| VaultError::Other(format!("笔记不存在（或已在回收站）: {}", note_id)))?;
+    conn.execute(
+        "UPDATE notes SET trashed = 1, path = ?2 WHERE id = ?1",
+        params![note_id, format!(".__trash/{}", path)],
+    )?;
+    conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", [note_id])?;
+    Ok(())
+}
+
+/// 从回收站恢复。若原路径已被新笔记占用，文件名追加「(已恢复)」。返回恢复后的路径。
+pub fn restore_note(vault: &Vault, note_id: &str) -> Result<String, VaultError> {
+    let conn = vault.conn();
+    let trash_path: String = conn
+        .query_row(
+            "SELECT path FROM notes WHERE id = ?1 AND trashed = 1",
+            [note_id],
+            |r| r.get(0),
+        )
+        .map_err(|_| VaultError::Other(format!("回收站中没有这条笔记: {}", note_id)))?;
+    let original = trash_path.strip_prefix(".__trash/").unwrap_or(&trash_path).to_string();
+    let exists = |p: &str| -> Result<bool, VaultError> {
+        Ok(conn.query_row("SELECT COUNT(*) FROM notes WHERE path = ?1", [p], |r| r.get::<_, i64>(0))? > 0)
+    };
+    let mut final_path = original.clone();
+    if exists(&final_path)? {
+        let stem = original.strip_suffix(".md").unwrap_or(&original);
+        let mut i = 2;
+        loop {
+            let suffix = if i == 2 { " (已恢复)".to_string() } else { format!(" (已恢复 {})", i) };
+            final_path = format!("{}{}.md", stem, suffix);
+            if !exists(&final_path)? {
+                break;
+            }
+            i += 1;
+        }
+    }
+    conn.execute(
+        "UPDATE notes SET trashed = 0, path = ?2 WHERE id = ?1",
+        params![note_id, final_path],
+    )?;
+    search::update_note(vault, note_id)?;
+    Ok(final_path)
+}
+
+/// 回收站清单：(id, 路径, 标题, 更新时间)
+pub fn list_trashed(vault: &Vault) -> Result<Vec<(String, String, String, i64)>, VaultError> {
+    let conn = vault.conn();
+    let mut stmt = conn.prepare(
+        "SELECT id, path, title, updated_time FROM notes WHERE trashed = 1 ORDER BY path",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    })?;
+    Ok(rows.filter_map(|x| x.ok()).collect())
+}
+
 /// 检查点：为「当前正文 ≠ 最新版本正文」的笔记补快照（锁定/退出时调用）。
-/// 返回生成快照的笔记数量。
+/// 回收站里的笔记跳过。返回生成快照的笔记数量。
 pub fn checkpoint(vault: &Vault, trigger_kind: &str) -> Result<usize, VaultError> {
     let pairs: Vec<(String, String)> = {
         let conn = vault.conn();
-        let mut stmt = conn.prepare("SELECT id, body FROM notes ORDER BY path")?;
+        let mut stmt = conn.prepare("SELECT id, body FROM notes WHERE trashed = 0 ORDER BY path")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.filter_map(|x| x.ok()).collect()
     };

@@ -4,6 +4,10 @@ let allNotes = [];
 let currentFolder = null;
 let searchMode = false;
 let currentNote = null; // { id, path, title, body, html }
+let lastDraft = null;   // 草稿自动保存的基线
+let historyOpen = false;
+let trashMode = false;
+let trashItems = [];
 
 const $ = (id) => document.getElementById(id);
 
@@ -39,11 +43,12 @@ async function openVault(useRecovery) {
 
 async function loadNotes() {
   allNotes = await invoke('list_notes', { folder: null });
+  trashItems = await invoke('list_trashed');
   buildTree();
   renderList();
 }
 
-/* 左栏：从笔记路径构建笔记本树 */
+/* 左栏：从笔记路径构建笔记本树（底部带回收站入口） */
 function buildTree() {
   const folders = new Map();
   for (const n of allNotes) {
@@ -56,9 +61,9 @@ function buildTree() {
   const tree = $('folder-tree');
   tree.innerHTML = '';
   const all = document.createElement('div');
-  all.className = 'folder' + (currentFolder === null ? ' active' : '');
+  all.className = 'folder' + (currentFolder === null && !trashMode ? ' active' : '');
   all.textContent = `全部笔记（${allNotes.length}）`;
-  all.onclick = () => { currentFolder = null; searchMode = false; buildTree(); renderList(); };
+  all.onclick = () => { currentFolder = null; trashMode = false; searchMode = false; buildTree(); renderList(); };
   tree.appendChild(all);
   const sorted = [...folders.keys()].sort(
     (a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b)
@@ -66,18 +71,52 @@ function buildTree() {
   for (const f of sorted) {
     const div = document.createElement('div');
     const depth = f.split('/').length - 1;
-    div.className = 'folder' + (currentFolder === f ? ' active' : '');
+    div.className = 'folder' + (currentFolder === f && !trashMode ? ' active' : '');
     div.style.paddingLeft = 8 + depth * 14 + 'px';
     div.textContent = `📁 ${f.split('/').pop()}（${folders.get(f)}）`;
-    div.onclick = () => { currentFolder = f; searchMode = false; buildTree(); renderList(); };
+    div.onclick = () => { currentFolder = f; trashMode = false; searchMode = false; buildTree(); renderList(); };
     tree.appendChild(div);
+  }
+  if (trashItems.length > 0) {
+    const trash = document.createElement('div');
+    trash.className = 'folder trash' + (trashMode ? ' active' : '');
+    trash.style.marginTop = '10px';
+    trash.textContent = `🗑 回收站（${trashItems.length}）`;
+    trash.onclick = () => { trashMode = true; searchMode = false; buildTree(); renderList(); };
+    tree.appendChild(trash);
   }
 }
 
-/* 中栏：笔记列表 */
+/* 中栏：笔记列表（或回收站列表） */
 function renderList() {
   const list = $('note-list');
   list.innerHTML = '';
+  if (trashMode) {
+    for (const t of trashItems) {
+      const item = document.createElement('div');
+      item.className = 'note-item';
+      const title = document.createElement('div');
+      title.textContent = (t.title || '(无标题)') + '（' + t.path.replace(/^.__trash\//, '') + '）';
+      const sub = document.createElement('div');
+      sub.className = 'muted small';
+      sub.textContent = '原路径: ' + t.path.replace(/^.__trash\//, '');
+      const restoreBtn = document.createElement('button');
+      restoreBtn.className = 'ghost';
+      restoreBtn.style.padding = '4px 10px';
+      restoreBtn.style.fontSize = '12px';
+      restoreBtn.textContent = '↩ 恢复';
+      restoreBtn.onclick = async () => {
+        const r = await invoke('restore_note', { noteId: t.id });
+        $('status').textContent = `已恢复: ${r.path}`;
+        await loadNotes();
+      };
+      item.appendChild(title);
+      item.appendChild(sub);
+      item.appendChild(restoreBtn);
+      list.appendChild(item);
+    }
+    return;
+  }
   if (searchMode) return; // 搜索结果已直接写入列表
   const notes = allNotes.filter((n) => !currentFolder || n.path.startsWith(currentFolder + '/'));
   for (const n of notes) {
@@ -97,9 +136,13 @@ function renderList() {
 
 async function openNote(path) {
   exitEdit();
+  historyOpen = false;
+  trashMode = false;
   const note = await invoke('read_note', { path });
   currentNote = note;
+  lastDraft = note.body;
   $('view-title').textContent = note.title || '(无标题)';
+  setToolbar('view');
   const body = $('view-body');
   body.innerHTML = '';
   const meta = document.createElement('div');
@@ -110,17 +153,32 @@ async function openNote(path) {
   rendered.innerHTML = note.html; // pulldown-cmark 渲染 + 附件 data URI + 笔记链接
   body.appendChild(meta);
   body.appendChild(rendered);
-  $('view-toolbar').classList.remove('hidden');
-  $('btn-edit').classList.remove('hidden');
   renderList();
+}
+
+function setToolbar(mode) {
+  $('view-toolbar').classList.remove('hidden');
+  $('btn-edit').classList.toggle('hidden', mode !== 'view');
+  $('btn-history').classList.toggle('hidden', mode !== 'view');
+  $('btn-delete').classList.toggle('hidden', mode !== 'view');
+  $('btn-save').classList.toggle('hidden', mode !== 'edit');
+  $('btn-cancel').classList.toggle('hidden', mode !== 'edit');
+  $('btn-back').classList.toggle('hidden', mode !== 'history');
+}
+
+function fmtTime(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const p = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /* 编辑模式 */
 function enterEdit() {
   if (!currentNote) return;
-  $('btn-edit').classList.add('hidden');
-  $('btn-save').classList.remove('hidden');
-  $('btn-cancel').classList.remove('hidden');
+  historyOpen = false;
+  setToolbar('edit');
+  lastDraft = $('editor') ? $('editor').value : currentNote.body;
   const body = $('view-body');
   body.innerHTML = '';
   const ta = document.createElement('textarea');
@@ -131,8 +189,7 @@ function enterEdit() {
 }
 
 function exitEdit() {
-  $('btn-save').classList.add('hidden');
-  $('btn-cancel').classList.add('hidden');
+  setToolbar('view');
   const ed = $('editor');
   if (ed) ed.remove();
 }
@@ -142,16 +199,114 @@ async function saveEdit() {
   const newBody = $('editor').value;
   try {
     const r = await invoke('save_note', { noteId: currentNote.id, body: newBody });
-    if (r.seq === 0) {
-      $('status').textContent = '内容未变化';
-    } else {
-      $('status').textContent = `已保存，版本 #${r.seq}`;
-    }
+    lastDraft = newBody;
+    $('status').textContent = r.seq === 0 ? '内容未变化' : `已保存，版本 #${r.seq}`;
     await openNote(currentNote.path);
     await loadNotes();
   } catch (e) {
     $('status').textContent = '保存失败: ' + e;
   }
+}
+
+/* 历史面板：版本列表 → 彩色 diff → 一键恢复 */
+async function openHistory() {
+  if (!currentNote) return;
+  historyOpen = true;
+  exitEdit();
+  setToolbar('history');
+  const list = await invoke('list_note_versions', { noteId: currentNote.id });
+  const body = $('view-body');
+  body.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'muted small';
+  head.textContent = `版本历史（${list.length}）——点「对比」看该版本与当前正文的差异；恢复不会丢失任何历史`;
+  body.appendChild(head);
+  for (const v of list) {
+    const row = document.createElement('div');
+    row.className = 'ver-row';
+    const info = document.createElement('div');
+    info.className = 'ver-info';
+    info.innerHTML = `<b>#${v.seq}</b> <span class="tag">${v.triggerKind}</span> ${v.name || ''}`;
+    const time = document.createElement('div');
+    time.className = 'muted small';
+    time.textContent = `${fmtTime(v.createdTime)} · ${fmtSize(v.size)}`;
+    const ops = document.createElement('div');
+    ops.className = 'ver-ops';
+    const bDiff = document.createElement('button');
+    bDiff.textContent = '🔍 对比';
+    bDiff.onclick = () => showVersionDiff(v.seq);
+    const bRestore = document.createElement('button');
+    bRestore.textContent = '↩ 恢复';
+    bRestore.onclick = () => restoreVersion(v.seq);
+    ops.appendChild(bDiff);
+    ops.appendChild(bRestore);
+    row.appendChild(info);
+    row.appendChild(time);
+    row.appendChild(ops);
+    body.appendChild(row);
+  }
+  const diffBox = document.createElement('pre');
+  diffBox.id = 'diff-box';
+  diffBox.className = 'diff hidden';
+  body.appendChild(diffBox);
+}
+
+function fmtSize(n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return n + ' B';
+}
+
+async function showVersionDiff(seq) {
+  const d = await invoke('diff_version', { noteId: currentNote.id, seq });
+  const box = $('diff-box');
+  box.classList.remove('hidden');
+  box.innerHTML = '';
+  for (const line of d.split('\n')) {
+    const div = document.createElement('div');
+    if (line.startsWith('+')) div.className = 'd-add';
+    else if (line.startsWith('-')) div.className = 'd-del';
+    else if (line.startsWith('@@')) div.className = 'd-hunk';
+    div.textContent = line || ' ';
+    box.appendChild(div);
+  }
+  box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+async function restoreVersion(seq) {
+  const r = await invoke('restore_version', { noteId: currentNote.id, seq });
+  historyOpen = false;
+  $('status').textContent = `已恢复到 #${seq}，生成新版本 #${r.newSeq}`;
+  await loadNotes();
+  await openNote(currentNote.path);
+}
+
+/* 草稿自动保存：每 20 秒把编辑器内容写进加密库（不生成版本；里程碑由保存/检查点产生） */
+setInterval(async () => {
+  if (!currentNote || historyOpen) return;
+  const ed = $('editor');
+  if (!ed || ed.value === lastDraft) return;
+  const noteId = currentNote.id;
+  const val = ed.value;
+  try {
+    const r = await invoke('autosave_note', { noteId, body: val });
+    // 期间切换了笔记就丢弃这次结果
+    if (currentNote && currentNote.id === noteId && r.changed) {
+      lastDraft = val;
+      $('status').textContent = '草稿已自动保存 ' + fmtTime(Date.now());
+    }
+  } catch (_) { /* 锁定等情况忽略 */ }
+}, 20000);
+
+/* 删除（软删除：进回收站，可恢复） */
+async function deleteCurrent() {
+  if (!currentNote) return;
+  await invoke('delete_note', { noteId: currentNote.id });
+  currentNote = null;
+  $('status').textContent = '已移入回收站';
+  $('view-body').innerHTML = '<div class="placeholder">← 选择一条笔记，或新建</div>';
+  $('view-toolbar').classList.add('hidden');
+  await loadNotes();
 }
 
 /* 新建笔记 */
@@ -231,6 +386,9 @@ $('vault-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') 
 $('btn-edit').onclick = enterEdit;
 $('btn-save').onclick = saveEdit;
 $('btn-cancel').onclick = () => openNote(currentNote.path);
+$('btn-history').onclick = openHistory;
+$('btn-back').onclick = () => openNote(currentNote.path);
+$('btn-delete').onclick = deleteCurrent;
 $('btn-new').onclick = showNewOverlay;
 $('btn-new-create').onclick = createNew;
 $('btn-new-cancel').onclick = () => $('new-overlay').classList.add('hidden');

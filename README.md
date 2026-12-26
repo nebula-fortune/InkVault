@@ -44,6 +44,9 @@ cargo run -p dtj-cli -- export notes.dtj ./exported
 VISUAL=vim cargo run -p dtj-cli -- edit notes.dtj "工作/项目A/会议记录.md"
 cargo run -p dtj-cli -- new notes.dtj "工作/新笔记"
 cargo run -p dtj-cli -- checkpoint notes.dtj        # 为未快照的改动补检查点
+cargo run -p dtj-cli -- delete notes.dtj "工作/旧笔记"   # 软删除（进回收站，可恢复）
+cargo run -p dtj-cli -- trash notes.dtj             # 列出回收站
+cargo run -p dtj-cli -- undelete notes.dtj "工作/旧笔记"  # 从回收站恢复
 
 # 其他
 cargo run -p dtj-cli -- stats notes.dtj
@@ -62,6 +65,9 @@ DTJ_IDLE_LOCK_SECS=300 cargo run -p dtj-app
 - **密钥体系**：数据库用**随机 32 字节主密钥**加密（与密码无关）。主密码经 Argon2id（128 MiB / t=3 / p=4）派生 `password_key`，旁车 `<库>.kdf.json` 存 `pw_blob = master XOR password_key`——解锁时 XOR 还原主密钥；**改密码只重写这个 blob，秒改、不重加密**。恢复密钥是 12 词 BIP39 助记词（自带校验和防抄写错），`recovery_blob = master XOR SHA256(助记词熵)`——改密码不影响恢复。
 - **恢复密钥**：`init` 时一次性展示，不落盘明文；`recover` 重置主密码、`recovery-rotate` 重新生成（旧的失效）。丢失主密码 + 未备份助记词 + 未备份 kdf.json = 数据无法恢复。
 - **版本管理**：每次保存/导入/新建/锁定检查点/恢复都生成版本；正文 zstd 压缩；恢复 = 生成新版本，永不覆盖历史。刻意不用 git（明文历史会泄露凭据）。
+- **草稿与里程碑**：编辑中每 20 秒自动保存（更新正文与索引，不产生版本）；显式保存、锁定检查点才是版本里程碑。
+- **回收站**：删除是软删除（路径移入 `.__trash/` 前缀），搜索/检查点/导出自动排除；恢复时若原路径被占则自动改名「(已恢复)」。schema 自动迁移（v1→v2，打开旧库时生效）。
+- **版本对比**：CLI `diff` 命令 / GUI 历史面板（版本列表 → 彩色 unified diff → 一键恢复，恢复不丢历史无需确认）。
 - **Joplin 修订回放**：diff-match-patch JSON 补丁按 `parent_id` 链从空串精确重建（位置按 UTF-16 码元，与 JS 实现一致）。补丁与重建文本不一致时**停下并标记该笔记为部分回放**，保留已重建部分 + 原始 diff + 当前正文快照——刻意不做模糊匹配（模糊重建可能悄悄产生错误内容）。原始 diff 全部存于 `joplin_revisions_raw`，未来可改进。
 - **搜索**：jieba 预分词 + FTS5，索引在加密库内；`PRAGMA temp_store = MEMORY` 避免明文临时文件。
 - **导出**：只导出当前版本为明文文件夹；Joplin 笔记链接改写为 Obsidian 双链，附件引用改写为相对路径。
@@ -71,7 +77,9 @@ DTJ_IDLE_LOCK_SECS=300 cargo run -p dtj-app
 - [x] 核心：建库/解锁/改密码（秒改）、恢复密钥（recover / recovery-rotate）、Joplin 导入、jieba+FTS5 搜索、版本快照/恢复、文件夹导出
 - [x] 编辑与新建：CLI（$EDITOR）+ GUI（textarea），保存即版本；锁定/空闲超时自动检查点
 - [x] GUI 预览：附件图片（data URI）、笔记内链接跳转
+- [x] 历史面板：版本列表、彩色 diff 对比、一键恢复；草稿自动保存（20s）
+- [x] 回收站：软删除/恢复/撞名自动改名，schema v1→v2 自动迁移
 - [x] Joplin 修订 diff 回放为初始历史（精确回放；模糊回放待做）
 - [x] GUI 最小版（Tauri 2）：解锁/恢复解锁、三栏布局、Markdown 阅读、搜索、空闲自动锁定（看门狗线程）
-- [ ] GUI 补全：版本对比界面、自动保存草稿、托盘、打包分发
+- [ ] GUI 补全：托盘、打包分发
 - [ ] 同步（最后再做）

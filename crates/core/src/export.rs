@@ -113,7 +113,7 @@ pub fn export(vault: &Vault, out_dir: &Path, opts: &ExportOptions) -> Result<Exp
             }
         }
     }
-    let mut stmt = conn.prepare("SELECT path, body FROM notes ORDER BY path")?;
+    let mut stmt = conn.prepare("SELECT path, body FROM notes WHERE trashed = 0 ORDER BY path")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;

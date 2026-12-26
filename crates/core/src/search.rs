@@ -27,7 +27,7 @@ pub fn tokenize(text: &str) -> String {
 pub fn rebuild_index(vault: &Vault) -> Result<usize, VaultError> {
     let conn = vault.conn();
     conn.execute("DELETE FROM notes_fts", [])?;
-    let mut sel = conn.prepare("SELECT id, title, body FROM notes ORDER BY path")?;
+    let mut sel = conn.prepare("SELECT id, title, body FROM notes WHERE trashed = 0 ORDER BY path")?;
     let mut ins = conn.prepare("INSERT INTO notes_fts(note_id, title_t, body_t) VALUES (?1, ?2, ?3)")?;
     let mut rows = sel.query([])?;
     let mut n = 0usize;

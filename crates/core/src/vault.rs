@@ -78,6 +78,7 @@ fn load_master_from_recovery(
 fn open_with_master(db_path: &Path, master: &[u8], info: KdfInfo) -> Result<Vault, VaultError> {
     let conn = open_conn(db_path, master)?;
     verify_meta(&conn, db_path)?;
+    schema::migrate(&conn)?;
     conn.pragma_update(None, "foreign_keys", true)?;
     Ok(Vault { conn, db_path: db_path.to_path_buf(), kdf: info })
 }

@@ -221,3 +221,47 @@ article h1 { font-size: 24px; margin: 0 0 4px; }
   outline: none;
 }
 .overlay-card input:focus { border-color: var(--accent); }
+
+/* 历史面板 */
+.ver-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 6px;
+  background: var(--panel);
+}
+.ver-info { flex: 1; font-size: 13.5px; }
+.ver-info .tag {
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 12px;
+  margin: 0 4px;
+}
+.ver-ops { display: flex; gap: 6px; }
+.ver-ops button { padding: 5px 10px; font-size: 12.5px; }
+
+/* diff */
+.diff {
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 12px;
+  font-family: "JetBrains Mono", "Noto Sans Mono CJK SC", monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre;
+}
+.d-add { background: rgba(80, 200, 120, 0.12); color: #7ee2a8; }
+.d-del { background: rgba(255, 107, 107, 0.12); color: #ff9b9b; }
+.d-hunk { color: var(--accent); margin-top: 4px; }
+
+.folder.trash { color: var(--danger); border-top: 1px solid var(--border); padding-top: 10px; }
+.folder.trash.active { background: var(--danger); color: #fff; }
+.note-item button { margin-top: 6px; }
