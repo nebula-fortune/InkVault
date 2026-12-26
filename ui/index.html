@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>dtj</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- 解锁屏 -->
+  <div id="unlock-screen" class="unlock">
+    <div class="unlock-card">
+      <h1>🔐 dtj</h1>
+      <p class="muted">本地加密笔记保管库</p>
+      <label>保管库文件</label>
+      <input id="vault-path" type="text" placeholder="例如 /home/user/notes.dtj" />
+      <label>主密码</label>
+      <input id="vault-password" type="password" placeholder="主密码（或下方按钮改用恢复密钥）" />
+      <div class="row">
+        <button id="btn-open" class="primary">解锁</button>
+        <button id="btn-recover-mode" class="ghost">用恢复密钥解锁</button>
+      </div>
+      <div id="unlock-error" class="error"></div>
+      <p class="hint">空闲 <span id="idle-limit">—</span> 秒后自动锁定（DTJ_IDLE_LOCK_SECS）</p>
+    </div>
+  </div>
+
+  <!-- 主界面：三栏 -->
+  <div id="main-screen" class="hidden">
+    <header>
+      <input id="search-box" type="search" placeholder="搜索笔记（支持中文分词）…" />
+      <span id="status" class="muted"></span>
+      <button id="btn-lock" class="ghost">🔒 锁定</button>
+    </header>
+    <div class="layout">
+      <aside id="folder-tree"></aside>
+      <nav id="note-list"></nav>
+      <article id="note-view">
+        <div class="placeholder">← 选择一条笔记</div>
+      </article>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,70 @@
+# dt_joplin（dtj）
+
+本地加密笔记保管库：SQLCipher 整库加密 · 启动密码 · 版本管理 · Joplin 导入。
+
+## 构建
+
+```sh
+cargo build --release
+```
+
+## 常用命令
+
+```sh
+# 创建保管库（提示设置主密码，并一次性展示 12 词恢复密钥；--no-recovery 可跳过）
+cargo run -p dtj-cli -- init notes.dtj
+
+# 先看看 Joplin 库里有什么（只统计，不写入）
+cargo run -p dtj-cli -- import-joplin --db ~/.config/joplin-desktop/database.sqlite \
+    --resources ~/.config/joplin-desktop/resources --dry-run
+
+# 真正导入（先解锁保管库）
+cargo run -p dtj-cli -- import-joplin --vault notes.dtj \
+    --db ~/.config/joplin-desktop/database.sqlite \
+    --resources ~/.config/joplin-desktop/resources
+
+# 搜索 / 浏览
+cargo run -p dtj-cli -- search notes.dtj 服务器密码
+cargo run -p dtj-cli -- notes notes.dtj
+cargo run -p dtj-cli -- show notes.dtj "工作/项目A/会议记录.md"
+
+# 版本管理
+cargo run -p dtj-cli -- versions notes.dtj "工作/项目A/会议记录.md"
+cargo run -p dtj-cli -- show-version notes.dtj "工作/项目A/会议记录.md" --seq 3
+cargo run -p dtj-cli -- snapshot notes.dtj "工作/项目A/会议记录.md" --name 修改前
+cargo run -p dtj-cli -- restore notes.dtj "工作/项目A/会议记录.md" --seq 1
+
+# 检查某个 Joplin 库的修订 diff 能否回放（只读源库，输出统计）
+cargo run -p dtj-cli -- check-revisions --db ~/.config/joplin-desktop/database.sqlite
+
+# 导出为普通文件夹（Markdown + attachments，Obsidian 可直接打开）
+cargo run -p dtj-cli -- export notes.dtj ./exported
+
+# 其他
+cargo run -p dtj-cli -- stats notes.dtj
+cargo run -p dtj-cli -- passwd notes.dtj            # 改密码：立即生效，无需重加密
+cargo run -p dtj-cli -- recover notes.dtj           # 忘记主密码：用 12 词恢复密钥重置
+cargo run -p dtj-cli -- recovery-rotate notes.dtj   # 重新生成恢复密钥（旧的失效）
+
+# GUI（Tauri 2，前端为纯静态 HTML/JS，编译期嵌入，无需 Node）
+cargo run -p dtj-app
+# 空闲自动锁定秒数（默认 600，0 = 关闭）
+DTJ_IDLE_LOCK_SECS=300 cargo run -p dtj-app
+```
+
+## 设计要点
+
+- **密钥体系**：数据库用**随机 32 字节主密钥**加密（与密码无关）。主密码经 Argon2id（128 MiB / t=3 / p=4）派生 `password_key`，旁车 `<库>.kdf.json` 存 `pw_blob = master XOR password_key`——解锁时 XOR 还原主密钥；**改密码只重写这个 blob，秒改、不重加密**。恢复密钥是 12 词 BIP39 助记词（自带校验和防抄写错），`recovery_blob = master XOR SHA256(助记词熵)`——改密码不影响恢复。
+- **恢复密钥**：`init` 时一次性展示，不落盘明文；`recover` 重置主密码、`recovery-rotate` 重新生成（旧的失效）。丢失主密码 + 未备份助记词 + 未备份 kdf.json = 数据无法恢复。
+- **版本管理**：导入、手动快照、恢复都生成版本；正文 zstd 压缩；恢复 = 生成新版本，永不覆盖历史。刻意不用 git（明文历史会泄露凭据）。
+- **Joplin 修订回放**：diff-match-patch JSON 补丁按 `parent_id` 链从空串精确重建（位置按 UTF-16 码元，与 JS 实现一致）。补丁与重建文本不一致时**停下并标记该笔记为部分回放**，保留已重建部分 + 原始 diff + 当前正文快照——刻意不做模糊匹配（模糊重建可能悄悄产生错误内容）。原始 diff 全部存于 `joplin_revisions_raw`，未来可改进。
+- **搜索**：jieba 预分词 + FTS5，索引在加密库内；`PRAGMA temp_store = MEMORY` 避免明文临时文件。
+- **导出**：只导出当前版本为明文文件夹；Joplin 笔记链接改写为 Obsidian 双链，附件引用改写为相对路径。
+
+## 路线
+
+- [x] 核心：建库/解锁/改密码（秒改）、恢复密钥（recover / recovery-rotate）、Joplin 导入、jieba+FTS5 搜索、版本快照/恢复、文件夹导出
+- [x] Joplin 修订 diff 回放为初始历史（精确回放；模糊回放待做）
+- [x] GUI 最小版（Tauri 2）：解锁/恢复解锁、三栏布局、Markdown 阅读、搜索、空闲自动锁定（看门狗线程）
+- [ ] GUI 补全：笔记编辑/新建、版本对比界面、附件预览、托盘、打包分发
+- [ ] 同步（最后再做）

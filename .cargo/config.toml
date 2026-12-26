@@ -1,0 +1,6 @@
+# 本项目局部配置：rsproxy 镜像不稳定时改用 TUNA 源（不影响全局 ~/.cargo/config.toml）
+[source.crates-io]
+replace-with = "tuna"
+
+[source.tuna]
+registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"

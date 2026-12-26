@@ -1,0 +1,16 @@
+[package]
+name = "dtj-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "dtj"
+path = "src/main.rs"
+
+[dependencies]
+dtj-core = { path = "../core" }
+anyhow = "1"
+clap = { version = "4.5", features = ["derive"] }
+rpassword = "7"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rusqlite = "0.32"
