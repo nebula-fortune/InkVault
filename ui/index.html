@@ -29,14 +29,37 @@
     <header>
       <input id="search-box" type="search" placeholder="搜索笔记（支持中文分词）…" />
       <span id="status" class="muted"></span>
+      <button id="btn-new" class="ghost">＋ 新建笔记</button>
       <button id="btn-lock" class="ghost">🔒 锁定</button>
     </header>
     <div class="layout">
       <aside id="folder-tree"></aside>
       <nav id="note-list"></nav>
       <article id="note-view">
-        <div class="placeholder">← 选择一条笔记</div>
+        <div id="view-toolbar" class="view-toolbar hidden">
+          <span id="view-title" class="view-title"></span>
+          <button id="btn-edit" class="ghost">✏️ 编辑</button>
+          <button id="btn-save" class="primary hidden">💾 保存</button>
+          <button id="btn-cancel" class="ghost hidden">取消</button>
+        </div>
+        <div id="view-body">
+          <div class="placeholder">← 选择一条笔记，或新建</div>
+        </div>
       </article>
+    </div>
+  </div>
+
+  <!-- 新建笔记浮层 -->
+  <div id="new-overlay" class="overlay hidden">
+    <div class="overlay-card">
+      <h3>新建笔记</h3>
+      <label>路径（文件夹/标题，自动补 .md）</label>
+      <input id="new-path" type="text" placeholder="例如 工作/项目A/新笔记" />
+      <div class="row">
+        <button id="btn-new-create" class="primary">创建并编辑</button>
+        <button id="btn-new-cancel" class="ghost">取消</button>
+      </div>
+      <div id="new-error" class="error"></div>
     </div>
   </div>
 

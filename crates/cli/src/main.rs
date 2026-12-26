@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use dtj_core::import::{self, ImportOptions};
+use dtj_core::notes;
 use dtj_core::search;
 use dtj_core::vault;
 use dtj_core::versioning;
@@ -90,6 +91,25 @@ enum Cmd {
         /// 版本序号
         #[arg(long)]
         seq: i64,
+    },
+    /// 新建笔记（用 $EDITOR 编辑初始内容；内容未改动则取消）
+    New {
+        /// 保管库文件
+        path: PathBuf,
+        /// 笔记路径，例如 "工作/项目A/新笔记"
+        note_path: String,
+    },
+    /// 编辑笔记正文（用 $EDITOR；保存时自动生成版本）
+    Edit {
+        /// 保管库文件
+        path: PathBuf,
+        /// 笔记 id 或路径
+        note: String,
+    },
+    /// 检查点：为正文有变化但尚未生成版本的笔记补快照
+    Checkpoint {
+        /// 保管库文件
+        path: PathBuf,
     },
     /// 全文搜索
     Search {
@@ -208,6 +228,39 @@ fn print_mnemonic(phrase: &str, path: &PathBuf) -> Result<()> {
         println!("提醒：未确认备份。以后可用 `dtj recovery-rotate {}` 重新生成。", path.display());
     }
     Ok(())
+}
+
+fn edit_in_editor(initial: &str) -> Result<Option<String>> {
+    use std::io::Write as _;
+    let file = std::env::temp_dir().join(format!(
+        "dtj-edit-{}-{}.md",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&file, initial)?;
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".to_string());
+    let status = std::process::Command::new(&editor)
+        .arg(&file)
+        .status()
+        .map_err(|e| anyhow::anyhow!("无法启动编辑器 {}: {}（用 VISUAL/EDITOR 环境变量指定）", editor, e))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&file);
+        bail!("编辑器异常退出，未保存");
+    }
+    let new_body = std::fs::read_to_string(&file)?;
+    let _ = std::fs::remove_file(&file);
+    Ok(if new_body == initial { None } else { Some(new_body) })
+}
+
+fn editor_name() -> String {
+    std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".to_string())
 }
 
 fn main() {
@@ -342,6 +395,39 @@ fn run() -> Result<()> {
             println!("{} 版本 #{}", p, seq);
             println!("------");
             println!("{}", body);
+        }
+        Cmd::New { path, note_path } => {
+            let v = open_vault(&path)?;
+            let normalized = notes::normalize_path(&note_path);
+            let title = normalized.rsplit('/').next().unwrap_or("无标题").trim_end_matches(".md");
+            let template = format!("# {}\n\n", title);
+            println!("在 {} 中打开编辑器；清空或原样退出表示取消。", editor_name());
+            match edit_in_editor(&template)? {
+                Some(body) => {
+                    let (id, seq) = notes::create_note(&v, &note_path, &body)?;
+                    println!("已创建 {}（{}），初始版本 #{}", normalized, id, seq);
+                }
+                None => println!("已取消（内容未变化）。"),
+            }
+        }
+        Cmd::Edit { path, note } => {
+            let v = open_vault(&path)?;
+            let (id, p, _) = resolve_note(&v, &note)?;
+            let body: String =
+                v.conn().query_row("SELECT body FROM notes WHERE id = ?1", [&id], |r| r.get(0))?;
+            println!("在 {} 中打开编辑器；原样退出表示未修改。", editor_name());
+            match edit_in_editor(&body)? {
+                Some(new_body) => {
+                    let seq = notes::save_note(&v, &id, &new_body)?;
+                    println!("已保存 {}，新版本 #{}", p, seq);
+                }
+                None => println!("内容未变化，未保存。"),
+            }
+        }
+        Cmd::Checkpoint { path } => {
+            let v = open_vault(&path)?;
+            let n = notes::checkpoint(&v, "lock")?;
+            println!("检查点完成：{} 条笔记生成快照。", n);
         }
         Cmd::Search { path, query, limit } => {
             let v = open_vault(&path)?;

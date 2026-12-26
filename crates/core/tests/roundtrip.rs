@@ -204,6 +204,49 @@ fn refuse_duplicate_create() {
 }
 
 #[test]
+fn create_edit_checkpoint() {
+    let dir = TempDir::new().unwrap();
+    let vp = dir.path().join("v.dtj");
+    let (v, _) = Vault::create(&vp, "password123", false).unwrap();
+
+    // 新建：路径规范化 + 初始版本 + 可搜索
+    let (id, seq1) = dtj_core::notes::create_note(&v, "工作/新笔记", "# 初稿").unwrap();
+    let path: String =
+        v.conn().query_row("SELECT path FROM notes WHERE id = ?1", [&id], |r| r.get(0)).unwrap();
+    assert_eq!(path, "工作/新笔记.md");
+    assert_eq!(seq1, 1);
+    let hits = dtj_core::search::search(&v, "初稿", 5).unwrap();
+    assert_eq!(hits.len(), 1);
+
+    // 重复路径拒绝
+    assert!(dtj_core::notes::create_note(&v, "工作/新笔记", "x").is_err());
+
+    // 未变化保存 → 0，不产生新版本
+    assert_eq!(dtj_core::notes::save_note(&v, &id, "# 初稿").unwrap(), 0);
+    assert_eq!(dtj_core::notes::latest_version_body(&v, &id).unwrap().unwrap(), "# 初稿");
+
+    // 变更保存 → 新版本，索引同步
+    let seq2 = dtj_core::notes::save_note(&v, &id, "# 修改版 关键词XYZ").unwrap();
+    assert_eq!(seq2, 2);
+    let hits = dtj_core::search::search(&v, "关键词XYZ", 5).unwrap();
+    assert_eq!(hits.len(), 1);
+    let hits = dtj_core::search::search(&v, "初稿", 5).unwrap();
+    assert_eq!(hits.len(), 0);
+
+    // 保存后正文与最新版本一致 → 检查点无事可做
+    assert_eq!(dtj_core::notes::checkpoint(&v, "lock").unwrap(), 0);
+
+    // 绕过 save_note 直接改库（模拟异常退出前的未保存改动）→ 检查点补快照
+    v.conn()
+        .execute("UPDATE notes SET body = '外部修改 未快照' WHERE id = ?1", [&id])
+        .unwrap();
+    assert_eq!(dtj_core::notes::checkpoint(&v, "lock").unwrap(), 1);
+    assert_eq!(dtj_core::notes::checkpoint(&v, "lock").unwrap(), 0);
+    let list = dtj_core::versioning::list_versions(&v, &id).unwrap();
+    assert_eq!(list.len(), 3); // create + save + lock 检查点
+}
+
+#[test]
 fn recovery_flow() {
     let dir = TempDir::new().unwrap();
     let vp = dir.path().join("v.dtj");

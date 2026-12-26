@@ -12,6 +12,7 @@ pub mod export;
 pub mod import;
 pub mod joplin_diff;
 pub mod model;
+pub mod notes;
 pub mod recovery;
 pub mod schema;
 pub mod search;

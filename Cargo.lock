@@ -848,8 +848,10 @@ dependencies = [
 name = "dtj-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "dtj-core",
  "pulldown-cmark",
+ "regex",
  "serde",
  "serde_json",
  "tauri",

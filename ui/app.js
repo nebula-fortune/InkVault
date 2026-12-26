@@ -3,10 +3,12 @@ const invoke = window.__TAURI__.core.invoke;
 let allNotes = [];
 let currentFolder = null;
 let searchMode = false;
+let currentNote = null; // { id, path, title, body, html }
 
 const $ = (id) => document.getElementById(id);
 
 function showUnlock(msg) {
+  exitEdit();
   $('main-screen').classList.add('hidden');
   $('unlock-screen').classList.remove('hidden');
   $('unlock-error').textContent = msg || '';
@@ -80,7 +82,7 @@ function renderList() {
   const notes = allNotes.filter((n) => !currentFolder || n.path.startsWith(currentFolder + '/'));
   for (const n of notes) {
     const item = document.createElement('div');
-    item.className = 'note-item';
+    item.className = 'note-item' + (currentNote && currentNote.path === n.path ? ' selected' : '');
     const title = document.createElement('div');
     title.textContent = (n.isTodo ? '☑ ' : '') + (n.title || '(无标题)');
     const sub = document.createElement('div');
@@ -88,29 +90,105 @@ function renderList() {
     sub.textContent = n.path;
     item.appendChild(title);
     item.appendChild(sub);
-    item.onclick = () => openNote(n.path, item);
+    item.onclick = () => openNote(n.path);
     list.appendChild(item);
   }
 }
 
-async function openNote(path, el) {
-  document.querySelectorAll('.note-item.selected').forEach((x) => x.classList.remove('selected'));
-  if (el) el.classList.add('selected');
+async function openNote(path) {
+  exitEdit();
   const note = await invoke('read_note', { path });
-  const view = $('note-view');
-  view.innerHTML = '';
-  const h = document.createElement('h1');
-  h.textContent = note.title;
+  currentNote = note;
+  $('view-title').textContent = note.title || '(无标题)';
+  const body = $('view-body');
+  body.innerHTML = '';
   const meta = document.createElement('div');
   meta.className = 'muted small';
   meta.textContent = note.path;
-  const body = document.createElement('div');
-  body.className = 'rendered';
-  body.innerHTML = note.html; // pulldown-cmark 渲染结果（用户自己的笔记）
-  view.appendChild(h);
-  view.appendChild(meta);
-  view.appendChild(body);
+  const rendered = document.createElement('div');
+  rendered.className = 'rendered';
+  rendered.innerHTML = note.html; // pulldown-cmark 渲染 + 附件 data URI + 笔记链接
+  body.appendChild(meta);
+  body.appendChild(rendered);
+  $('view-toolbar').classList.remove('hidden');
+  $('btn-edit').classList.remove('hidden');
+  renderList();
 }
+
+/* 编辑模式 */
+function enterEdit() {
+  if (!currentNote) return;
+  $('btn-edit').classList.add('hidden');
+  $('btn-save').classList.remove('hidden');
+  $('btn-cancel').classList.remove('hidden');
+  const body = $('view-body');
+  body.innerHTML = '';
+  const ta = document.createElement('textarea');
+  ta.id = 'editor';
+  ta.value = currentNote.body;
+  body.appendChild(ta);
+  ta.focus();
+}
+
+function exitEdit() {
+  $('btn-save').classList.add('hidden');
+  $('btn-cancel').classList.add('hidden');
+  const ed = $('editor');
+  if (ed) ed.remove();
+}
+
+async function saveEdit() {
+  if (!currentNote) return;
+  const newBody = $('editor').value;
+  try {
+    const r = await invoke('save_note', { noteId: currentNote.id, body: newBody });
+    if (r.seq === 0) {
+      $('status').textContent = '内容未变化';
+    } else {
+      $('status').textContent = `已保存，版本 #${r.seq}`;
+    }
+    await openNote(currentNote.path);
+    await loadNotes();
+  } catch (e) {
+    $('status').textContent = '保存失败: ' + e;
+  }
+}
+
+/* 新建笔记 */
+function showNewOverlay() {
+  $('new-overlay').classList.remove('hidden');
+  $('new-path').value = currentFolder ? currentFolder + '/' : '';
+  $('new-error').textContent = '';
+  $('new-path').focus();
+}
+
+async function createNew() {
+  const p = $('new-path').value.trim();
+  if (!p) { $('new-error').textContent = '请填写路径'; return; }
+  const title = p.split('/').pop().replace(/\.md$/i, '');
+  try {
+    const r = await invoke('create_note', {
+      path: p,
+      body: `# ${title}\n\n`,
+    });
+    $('new-overlay').classList.add('hidden');
+    await loadNotes();
+    await openNote(r.path);
+    enterEdit();
+    $('status').textContent = '已创建';
+  } catch (e) {
+    $('new-error').textContent = String(e);
+  }
+}
+
+/* 渲染区内的笔记链接跳转（data-dtj-path 由 Rust 侧改写） */
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-dtj-path]');
+  if (a) {
+    e.preventDefault();
+    openNote(a.dataset.dtjPath);
+  }
+});
 
 /* 搜索（300ms 防抖） */
 let searchTimer = null;
@@ -136,24 +214,35 @@ $('search-box').addEventListener('input', () => {
       s.className = 'muted small';
       s.textContent = hit.path;
       item.appendChild(t); item.appendChild(s);
-      item.onclick = () => openNote(hit.path, item);
+      item.onclick = () => openNote(hit.path);
       list.appendChild(item);
     }
   }, 300);
 });
 
-/* 锁定与状态轮询 */
-$('btn-lock').onclick = async () => { await invoke('lock'); showUnlock('已锁定'); };
+/* 按钮 */
+$('btn-lock').onclick = async () => {
+  const r = await invoke('lock');
+  showUnlock(r.snapshotted > 0 ? `已锁定（${r.snapshotted} 条笔记做了检查点快照）` : '已锁定');
+};
 $('btn-open').onclick = () => openVault(false);
 $('btn-recover-mode').onclick = () => openVault(true);
 $('vault-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') openVault(false); });
+$('btn-edit').onclick = enterEdit;
+$('btn-save').onclick = saveEdit;
+$('btn-cancel').onclick = () => openNote(currentNote.path);
+$('btn-new').onclick = showNewOverlay;
+$('btn-new-create').onclick = createNew;
+$('btn-new-cancel').onclick = () => $('new-overlay').classList.add('hidden');
+$('new-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') createNew(); });
 
+/* 状态轮询：空闲超时自动锁定后弹回解锁屏 */
 setInterval(async () => {
   try {
     const st = await invoke('session_status');
     if (st.idleLimit != null) $('idle-limit').textContent = st.idleLimit;
     if (st.locked && !$('main-screen').classList.contains('hidden')) {
-      showUnlock('空闲超时，已自动锁定');
+      showUnlock('空闲超时，已自动锁定（改动已做检查点）');
     } else if (!st.locked) {
       $('status').textContent = `空闲 ${st.idleSeconds}s / ${st.idleLimit}s`;
     }
