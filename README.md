@@ -2,7 +2,13 @@
 
 本地加密笔记保管库：SQLCipher 整库加密 · 启动密码 · 版本管理 · Joplin 导入。
 
-## 构建
+## 安装（v0.1.0，amd64）
+
+- 安装包：`sudo dpkg -i dtj_0.1.0_amd64.deb`（装完在应用菜单出现「dtj」，含 CLI 与 GUI）
+- 便携版：解压 `dtj-v0.1.0-x86_64-linux.tar.gz`，直接运行其中的 `dtj`（命令行）或 `dtj-app`（图形界面）
+- 附件与 SHA256 见仓库的 Release 页面
+
+# 构建
 
 ```sh
 cargo build --release
