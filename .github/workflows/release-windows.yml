@@ -20,7 +20,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install tauri-cli (prebuilt)
-        uses: taiki-e/install-action@tauri-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
 
       - name: Read version from tauri.conf.json
         id: ver
@@ -108,7 +110,9 @@ jobs:
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
       - name: Install tauri-cli (prebuilt)
-        uses: taiki-e/install-action@tauri-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
       - name: Read version from tauri.conf.json
         id: ver
         run: |
