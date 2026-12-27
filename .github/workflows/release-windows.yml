@@ -91,9 +91,13 @@ jobs:
           $api = "https://gitee.com/api/v5/repos/zhongyifeng-git-reporter/dt_joplin/releases/$releaseId/attach_files"
           Get-ChildItem dist | ForEach-Object {
             Write-Output "上传 $($_.Name)"
-            curl.exe -sS -m 600 -X POST -H "Authorization: Bearer $env:GITEE_TOKEN" `
+            $resp = curl.exe -sS -m 600 -X POST -H "Authorization: Bearer $env:GITEE_TOKEN" `
               -F "file=@$($_.FullName)" $api
-            Write-Output ""
+            if ($resp -notmatch 'browser_download_url') {
+              Write-Output "::error::上传失败: $resp"
+              exit 1
+            }
+            Write-Output "  ✓ $($resp | Select-String -Pattern 'browser_download_url' -Raw)"
           }
 
       - name: Upload workflow artifacts (备份)
@@ -145,8 +149,14 @@ jobs:
               "$api/releases" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
             echo "新建发行版 id=$rel_id"
           fi
-          for f in target/release/bundle/appimage/*.AppImage target/release/bundle/appimage/*.AppImage.sig; do
+          for f in target/release/bundle/appimage/InkVault_*_amd64.AppImage target/release/bundle/appimage/InkVault_*_amd64.AppImage.sig; do
+            [ -e "$f" ] || continue
             echo "上传 $(basename "$f")"
-            curl -sS -m 600 -X POST -H "$auth" -F "file=@$f" \
-              "$api/releases/$rel_id/attach_files" | head -c 200; echo
+            resp=$(curl -sS -m 600 -X POST -H "$auth" -F "file=@$f" \
+              "$api/releases/$rel_id/attach_files")
+            if ! echo "$resp" | grep -q browser_download_url; then
+              echo "::error::上传失败: $resp"
+              exit 1
+            fi
+            echo "  ✓ 上传成功"
           done
