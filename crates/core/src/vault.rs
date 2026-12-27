@@ -48,6 +48,12 @@ fn load_master_from_password(
     password: &str,
 ) -> Result<(Zeroizing<Vec<u8>>, KdfInfo), VaultError> {
     let info = crypto::load_kdf_file(db_path)?;
+    if let Some(wait) = crypto::retry_delay_secs(&info) {
+        return Err(VaultError::AuthLocked {
+            attempts: info.failed_attempts,
+            wait_secs: wait,
+        });
+    }
     let pw_key = crypto::derive_key(password, &info)?;
     let blob = crypto::decode_b64(&info.pw_blob_b64)?;
     if blob.len() != KEY_LEN {
@@ -62,6 +68,12 @@ fn load_master_from_recovery(
     phrase: &str,
 ) -> Result<(Zeroizing<Vec<u8>>, KdfInfo), VaultError> {
     let info = crypto::load_kdf_file(db_path)?;
+    if let Some(wait) = crypto::retry_delay_secs(&info) {
+        return Err(VaultError::AuthLocked {
+            attempts: info.failed_attempts,
+            wait_secs: wait,
+        });
+    }
     let blob_b64 = info
         .recovery_blob_b64
         .as_ref()
@@ -75,11 +87,37 @@ fn load_master_from_recovery(
     Ok((master, info))
 }
 
+/// 记录一次解锁失败（计数 + 时间戳写侧车）
+fn record_failure(db_path: &Path, info: &KdfInfo) -> Result<(), VaultError> {
+    let mut info = info.clone();
+    info.failed_attempts = info.failed_attempts.saturating_add(1);
+    info.last_fail_time = crypto::now_ms();
+    crypto::write_kdf_file(db_path, &info)
+}
+
+/// 解锁成功后清零失败计数（best effort，失败不影响打开）
+fn reset_failures(db_path: &Path) {
+    if let Ok(mut info) = crypto::load_kdf_file(db_path) {
+        if info.failed_attempts > 0 {
+            info.failed_attempts = 0;
+            info.last_fail_time = 0;
+            let _ = crypto::write_kdf_file(db_path, &info);
+        }
+    }
+}
+
 fn open_with_master(db_path: &Path, master: &[u8], info: KdfInfo) -> Result<Vault, VaultError> {
     let conn = open_conn(db_path, master)?;
-    verify_meta(&conn, db_path)?;
+    if let Err(e) = verify_meta(&conn, db_path) {
+        // 只有「密钥错误」（= 密码/恢复密钥不对）才计数；库损坏等不算
+        if matches!(e, VaultError::AuthFailed) {
+            let _ = record_failure(db_path, &info);
+        }
+        return Err(e);
+    }
     schema::migrate(&conn)?;
     conn.pragma_update(None, "foreign_keys", true)?;
+    reset_failures(db_path);
     Ok(Vault { conn, db_path: db_path.to_path_buf(), kdf: info })
 }
 

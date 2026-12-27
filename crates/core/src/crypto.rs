@@ -36,6 +36,12 @@ pub struct KdfInfo {
     pub recovery_format: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_blob_b64: Option<String>,
+    /// 连续解锁失败次数（0 = 正常）；成功解锁即清零
+    #[serde(default)]
+    pub failed_attempts: u32,
+    /// 最近一次失败的时间戳（毫秒），用于计算剩余锁定时间
+    #[serde(default)]
+    pub last_fail_time: i64,
 }
 
 pub const SIDECAR_FORMAT: u32 = 2;
@@ -65,6 +71,30 @@ pub fn new_kdf_info() -> KdfInfo {
         pw_blob_b64: String::new(),
         recovery_format: None,
         recovery_blob_b64: None,
+        failed_attempts: 0,
+        last_fail_time: 0,
+    }
+}
+
+/// 解锁失败递增锁定：5 次 5s → 10 次 30s → 15 次 2min → 20+ 次 10min。
+/// 这是防「现场暴力试密码」的软措施——侧车可被改写，真正的防线
+/// 是 Argon2id 成本 + 密码强度（拷走文件离线爆破不受此限制）。
+pub fn retry_delay_secs(info: &KdfInfo) -> Option<u64> {
+    if info.failed_attempts == 0 || info.last_fail_time == 0 {
+        return None;
+    }
+    let wait: u64 = match info.failed_attempts {
+        0..=4 => return None,
+        5..=9 => 5,
+        10..=14 => 30,
+        15..=19 => 120,
+        _ => 600,
+    };
+    let elapsed = ((now_ms() - info.last_fail_time).max(0) / 1000) as u64;
+    if elapsed >= wait {
+        None
+    } else {
+        Some(wait - elapsed)
     }
 }
 
@@ -88,7 +118,7 @@ pub fn xor_bytes(a: &[u8], b: &[u8]) -> Zeroizing<Vec<u8>> {
     Zeroizing::new(a.iter().zip(b.iter()).map(|(x, y)| x ^ y).collect())
 }
 
-pub(crate) fn write_kdf_file(db_path: &Path, info: &KdfInfo) -> Result<(), VaultError> {
+pub fn write_kdf_file(db_path: &Path, info: &KdfInfo) -> Result<(), VaultError> {
     let path = kdf_file_path(db_path);
     let tmp = kdf_file_path(db_path).with_extension("tmp");
     fs::write(&tmp, serde_json::to_vec_pretty(info)?)?;

@@ -333,6 +333,52 @@ fn trash_flow() {
 }
 
 #[test]
+fn password_retry_throttle() {
+    let dir = TempDir::new().unwrap();
+    let vp = dir.path().join("v.dtj");
+    let (_, _) = Vault::create(&vp, "right-password-1", true).unwrap();
+
+    // 前 4 次失败：只报密码错误，不锁定
+    for _ in 0..4 {
+        assert!(matches!(
+            Vault::open(&vp, "wrong-password").unwrap_err(),
+            VaultError::AuthFailed
+        ));
+    }
+
+    // 第 5 次失败后：下次尝试（哪怕密码正确）也要等 5 秒
+    let err = Vault::open(&vp, "wrong-password").unwrap_err();
+    assert!(matches!(err, VaultError::AuthFailed));
+    let err = Vault::open(&vp, "right-password-1").unwrap_err();
+    match err {
+        VaultError::AuthLocked { attempts, wait_secs } => {
+            assert_eq!(attempts, 5);
+            assert!(wait_secs > 0 && wait_secs <= 5);
+        }
+        other => panic!("期望 AuthLocked，得到: {other}"),
+    }
+
+    // 把失败时间拨回 60 秒前（模拟等待已过）→ 正确密码解锁成功，计数清零
+    let mut info = dtj_core::crypto::load_kdf_file(&vp).unwrap();
+    info.last_fail_time = dtj_core::crypto::now_ms() - 60_000;
+    dtj_core::crypto::write_kdf_file(&vp, &info).unwrap();
+    let v = Vault::open(&vp, "right-password-1").unwrap();
+    let sidecar = dtj_core::crypto::load_kdf_file(&vp).unwrap();
+    assert_eq!(sidecar.failed_attempts, 0);
+    drop(v);
+
+    // 解锁路径与恢复路径共用计数：格式合法但错误的助记词 → AuthFailed（次数 < 5，不锁定）
+    let (wrong_phrase, _) = dtj_core::recovery::generate_mnemonic();
+    assert!(matches!(
+        Vault::open_with_recovery(&vp, &wrong_phrase).unwrap_err(),
+        VaultError::AuthFailed
+    ));
+    let v = Vault::open(&vp, "right-password-1").unwrap();
+    let cnt: i64 = v.conn().query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).unwrap();
+    assert_eq!(cnt, 0);
+}
+
+#[test]
 fn recovery_flow() {
     let dir = TempDir::new().unwrap();
     let vp = dir.path().join("v.dtj");

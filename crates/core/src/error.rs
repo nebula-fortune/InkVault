@@ -2,6 +2,8 @@
 pub enum VaultError {
     #[error("密码错误")]
     AuthFailed,
+    #[error("已连续失败 {attempts} 次，请等待 {wait_secs} 秒后再试")]
+    AuthLocked { attempts: u32, wait_secs: u64 },
     #[error("不是有效的保管库（{0}）")]
     NotAVault(String),
     #[error("IO 错误: {0}")]
