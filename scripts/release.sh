@@ -106,7 +106,9 @@ PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 python3 - "$VER" "$SIG_DEB" "$SIG_APP" "$PUB_DATE" << 'PYEOF'
 import json, sys, os
 ver, sig_deb, sig_app, date = sys.argv[1:]
-base = f"https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v{ver}"
+# deb/NSIS（小文件）→ Gitee；AppImage（110MB，超 Gitee 100MB 附件上限）→ GitHub Releases
+base_gitee = f"https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v{ver}"
+base_github = f"https://github.com/nebula-fortune/InkVault/releases/download/v{ver}"
 m = {
     "version": ver,
     "notes": f"墨匣 InkVault v{ver}",
@@ -114,29 +116,34 @@ m = {
     "platforms": {
         # 更新器按安装形态先找 linux-x86_64-<installer>，找不到再退回 linux-x86_64
         "linux-x86_64-deb": {
-            "url": f"{base}/InkVault_{ver}_amd64.deb",
+            "url": f"{base_gitee}/InkVault_{ver}_amd64.deb",
             "signature": sig_deb,
         },
         **({"linux-x86_64-appimage": {
-            "url": f"{base}/InkVault_{ver}_amd64.AppImage",
+            "url": f"{base_github}/InkVault_{ver}_amd64.AppImage",
             "signature": sig_app,
         }} if sig_app else {}),
+        **({"windows-x86_64": {
+            "url": f"{base_gitee}/InkVault_{ver}_x64-setup.exe",
+            "signature": sig_nsis,
+        }} if sig_nsis else {}),
     },
 }
 # Windows NSIS 产物存在时（CI/Windows 机器构建后放入 target/release/bundle/nsis/）加条目
-nsis = f"target/release/bundle/nsis/InkVault_{ver}_x64-setup.exe"
+sig_nsis = ""
 nsis_sig = f"target/release/bundle/nsis/InkVault_{ver}_x64-setup.exe.sig"
-if not os.path.exists(nsis_sig) and os.path.exists("/tmp/inkvault-release-id"):
+if os.path.exists(nsis_sig):
+    sig_nsis = open(nsis_sig, encoding="utf-8").read()
+else:
     # CI 已把 NSIS 产物附到发行版；本地没有就从 Gitee 公开下载链接拉 sig
     import urllib.request as _u
-    base_url = f"https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v{ver}"
-    os.makedirs(os.path.dirname(nsis), exist_ok=True)
     try:
-        _u.urlretrieve(f"{base_url}/InkVault_{ver}_x64-setup.exe.sig", nsis_sig)
+        url = f"https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v{ver}/InkVault_{ver}_x64-setup.exe.sig"
+        sig_nsis = _u.urlretrieve(url)[0].decode() if False else _u.urlopen(url, timeout=60).read().decode()
         print("已从 Gitee 下载 NSIS 签名用于端点清单")
     except Exception as e:
         print("NSIS 签名下载失败（端点将不含 windows 条目）:", e)
-if os.path.exists(nsis) and os.path.exists(nsis_sig):
+if sig_nsis:
     m["platforms"]["windows-x86_64"] = {
         "url": f"{base}/InkVault_{ver}_x64-setup.exe",
         "signature": open(nsis_sig, encoding="utf-8").read(),

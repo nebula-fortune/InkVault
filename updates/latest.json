@@ -1,11 +1,19 @@
 {
-  "version": "0.1.0",
-  "notes": "首个正式版",
+  "version": "0.2.0",
+  "notes": "墨匣 InkVault v0.2.0",
   "pub_date": "2026-12-27T00:00:00Z",
   "platforms": {
-    "linux-x86_64": {
-      "url": "https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v0.1.0/dtj_0.1.0_amd64.deb",
-      "signature": ""
+    "linux-x86_64-deb": {
+      "url": "https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v0.2.0/InkVault_0.2.0_amd64.deb",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRkFTc1BCWUJSTUlKQ08wSGhwN0NIbDBFc0FIOVZlVGxDOHoyTmU1cDFVcXBOSlYvUE5JRnQrU2pkd3ZSMzc5d01nRUw5MWUwUnRha21HV1R1ZTBKTkFYekhIUncrVWc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzU1NjM3CWZpbGU6SW5rVmF1bHRfMC4yLjBfYW1kNjQuZGViCjdnWlgyZStrblZoMm90QW9veC91MnpySjRwdmNGOXpNdjBpOU9FaGcxYmpxaEFWNjN2ZFNybnpQbFdCMGFRbFlhbDlZSWlXQm96U0g3eHVuVmhRakNnPT0K"
+    },
+    "linux-x86_64-appimage": {
+      "url": "https://github.com/nebula-fortune/InkVault/releases/download/v0.2.0/InkVault_0.2.0_amd64.AppImage",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRkFTc1BCWUJSTVBmM3draTBUVDNtSGhZWVVCR3VJdm45Z1ZsQUVlNUIzNTlySHBQM21GMTRPamlVTXBJU1g2azg0eGF2MGhwbVFSRkVmVlhKNXBIbU5lQ2JJMkVvUVE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzU1ODg3CWZpbGU6SW5rVmF1bHRfMC4yLjBfYW1kNjQuQXBwSW1hZ2UKSHZGVVE1OWw4NE8vdEVqc09WWVNXWmE0TEVuYmg4ZUJ2Uy9CRVRTcnI3Q0hZOWJtejRUdEZIWlJ6bDZxZU1kNTVKdEJsbTQ5aGtieXNPV0xWV2twRHc9PQo="
+    },
+    "windows-x86_64": {
+      "url": "https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v0.2.0/InkVault_0.2.0_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRkFTc1BCWUJSTUFELzN6b0ZzY3EzcUJhU25SamxLN3FNRVhBV1drYlZnZkpRMFNTSEhQcHdwaU1rdFBKaDNkc0RCbFRwUmM2Rk5hN0pNanRGV3dGNEJocjNDK3QxaGd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzUxNzY3CWZpbGU6SW5rVmF1bHRfMC4yLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMi4wCnRLbEFHNHB0M2syOVpydlNBMyttMXJoQ1NWMHIwd1kzeGI0cDZkeUxVOFB2MjVqdXRkOVljS1pkOThseHd3NW13RW1pZ3VaRHRpNHc0emZLdmJPSER3PT0K"
     }
   }
 }
