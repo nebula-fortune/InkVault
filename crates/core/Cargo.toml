@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-rusqlite = { version = "0.32", features = ["bundled-sqlcipher"] }
 argon2 = "0.5"
 zeroize = "1"
 zstd = "0.13"
@@ -22,3 +21,12 @@ similar = "2"
 
 [dev-dependencies]
 tempfile = "3"
+
+# Linux：链接系统 OpenSSL（快）；Windows：从源码 vendor OpenSSL
+# （GitHub runner 的预装 OpenSSL 没有 MSVC 导入库，且这样任何 Windows
+# 机器都能直接构建，无需安装 OpenSSL）
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
