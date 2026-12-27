@@ -48,6 +48,14 @@ cargo run -p dtj-cli -- delete notes.dtj "工作/旧笔记"   # 软删除（进�
 cargo run -p dtj-cli -- trash notes.dtj             # 列出回收站
 cargo run -p dtj-cli -- undelete notes.dtj "工作/旧笔记"  # 从回收站恢复
 
+# 同步（同步包：单文件加密快照，可放网盘/Syncthing 在设备间传递）
+cargo run -p dtj-cli -- sync-export notes.dtj /sync目录/notes-20261227.dtjsync
+# 另一台设备：展开成工作副本后正常编辑
+cargo run -p dtj-cli -- sync-unpack /sync目录/notes-20261227.dtjsync notes-b.dtj
+cargo run -p dtj-cli -- sync-export notes-b.dtj /sync目录/notes-b.dtjsync
+# 回到 A 设备：合并 B 的包（远端较新者胜，输家内容自动存为 merge 版本）
+cargo run -p dtj-cli -- sync-merge notes.dtj --bundle /sync目录/notes-b.dtjsync
+
 # 其他
 cargo run -p dtj-cli -- stats notes.dtj
 cargo run -p dtj-cli -- passwd notes.dtj            # 改密码：立即生效，无需重加密
@@ -72,6 +80,7 @@ cargo tauri build --bundles deb
 - **版本管理**：每次保存/导入/新建/锁定检查点/恢复都生成版本；正文 zstd 压缩；恢复 = 生成新版本，永不覆盖历史。刻意不用 git（明文历史会泄露凭据）。
 - **草稿与里程碑**：编辑中每 20 秒自动保存（更新正文与索引，不产生版本）；显式保存、锁定检查点才是版本里程碑。
 - **回收站**：删除是软删除（路径移入 `.__trash/` 前缀），搜索/检查点/导出自动排除；恢复时若原路径被占则自动改名「(已恢复)」。schema 自动迁移（v1→v2，打开旧库时生效）。
+- **同步包（第一阶段）**：`sync-export` 导出**单文件自描述加密快照**（包头一行密钥参数 + SQLCipher 数据库字节，密码同保管库），放进网盘/Syncthing 即可在设备间传递，无需同步 SQLite 工作文件；`sync-unpack` 展开成工作副本，`sync-merge` 笔记级合并：`updated_time` 新者为正文，**输家内容自动存为 merge 版本**（双方永不丢字），删除/恢复的时间戳参与新旧判定，附件内容寻址幂等并入。
 - **版本对比**：CLI `diff` 命令 / GUI 历史面板（版本列表 → 彩色 unified diff → 一键恢复，恢复不丢历史无需确认）。
 - **Joplin 修订回放**：diff-match-patch JSON 补丁按 `parent_id` 链精确重建（位置按 UTF-16 码元，与 JS 实现一致）。正向断链时以当前正文为链末真值**反向回放**补丁链，两段状态并集拼接（每步严格校验，绝不猜测）；仍无法对齐的笔记标记 partial 并保留原始 diff。真实库实测：22/23 笔记完整（69 个历史版本，3 条靠反向救回）。
 - **搜索**：jieba 预分词 + FTS5，索引在加密库内；`PRAGMA temp_store = MEMORY` 避免明文临时文件。
@@ -88,4 +97,6 @@ cargo tauri build --bundles deb
 - [x] Joplin 修订 diff 回放：正向 + **反向回补**（22/23 完整，1 条 partial 保留原始 diff）
 - [x] GUI 最小版（Tauri 2）：解锁/恢复解锁、三栏布局、Markdown 阅读、搜索、空闲自动锁定（看门狗线程）
 - [x] 打包：deb 安装包（tauri-cli，含 Description/图标/.desktop）
-- [ ] 同步（最后再做）
+- [x] 同步第一阶段：自描述加密同步包（export/unpack/merge，笔记级合并冲突双保留）
+- [ ] 同步第二阶段（可选）：GUI 集成、定时自动导出、增量包
+- [ ] 同步协议化（可选）：兼容 Joplin 同步目标或自有服务端

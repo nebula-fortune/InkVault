@@ -56,6 +56,29 @@ pub struct ReplayStats {
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
+pub struct BundleStats {
+    pub notes: i64,
+    pub versions: i64,
+    pub blobs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct MergeReport {
+    /// 包里的笔记总数
+    pub notes_scanned: usize,
+    /// 远端新增（整条搬入，含版本）
+    pub added: usize,
+    /// 远端较新、已应用到本地
+    pub applied: usize,
+    /// 双方正文不同、已按 merge 版本双保留
+    pub conflict_preserved: usize,
+    /// 本地较新或相同（无需改动）
+    pub unchanged: usize,
+    /// 新并入的附件 blob 数
+    pub blobs_added: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct AttachmentRef {
     pub id: String,
     pub hash: String,

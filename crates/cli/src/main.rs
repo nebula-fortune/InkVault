@@ -143,6 +143,27 @@ enum Cmd {
         /// 保管库文件
         path: PathBuf,
     },
+    /// 导出同步包（整库单文件加密快照，密码同保管库；可放网盘/Syncthing 在设备间传递）
+    SyncExport {
+        /// 保管库文件
+        path: PathBuf,
+        /// 输出文件，例如 /sync 目录/notes-20261227.dtjsync
+        out: PathBuf,
+    },
+    /// 合并同步包（同一保管库的另一份副本；远端较新者胜，输家内容自动存为版本）
+    SyncMerge {
+        /// 保管库文件
+        path: PathBuf,
+        /// 同步包文件
+        bundle: PathBuf,
+    },
+    /// 把同步包展开成工作保管库（另一台设备上的本地副本，可直接编辑）
+    SyncUnpack {
+        /// 同步包文件
+        bundle: PathBuf,
+        /// 工作保管库路径
+        work: PathBuf,
+    },
     /// 全文搜索
     Search {
         /// 保管库文件
@@ -498,6 +519,48 @@ fn run() -> Result<()> {
                 println!("{}  {}  {}", p, t, fmt_time(up));
                 println!("  id: {}", id);
             }
+        }
+        Cmd::SyncExport { path, out } => {
+            let v = open_vault(&path)?;
+            let size = dtj_core::sync::export_bundle(&v, &out)?;
+            println!(
+                "同步包已导出: {}（{}，{} 条笔记）",
+                out.display(),
+                human_size(size),
+                {
+                    let c = v.conn();
+                    c.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get::<_, i64>(0))?
+                }
+            );
+            println!("提示: 把包放进网盘/Syncthing 传到另一台设备后，用 sync-merge 合并。");
+        }
+        Cmd::SyncMerge { path, bundle } => {
+            let v = open_vault(&path)?;
+            println!("输入同步包的密码（通常与保管库相同）:");
+            let pw = prompt_existing()?;
+            let (rep, stats) = dtj_core::sync::merge_bundle(&v, &bundle, &pw)?;
+            println!(
+                "包内: {} 条笔记 / {} 个版本 / {} 个附件",
+                stats.notes, stats.versions, stats.blobs
+            );
+            println!(
+                "合并完成: 新增 {}，应用远端 {}，冲突双保留 {}，无变化 {}（附件新增 {}）",
+                rep.added, rep.applied, rep.conflict_preserved, rep.unchanged, rep.blobs_added
+            );
+            if rep.conflict_preserved > 0 {
+                println!("提示: 冲突双方的正文都已保留，输家内容在历史面板里以 merge 版本存在。");
+            }
+        }
+        Cmd::SyncUnpack { bundle, work } => {
+            println!("输入同步包的密码（通常与保管库相同）:");
+            let pw = prompt_existing()?;
+            let st = dtj_core::sync::unpack_bundle(&bundle, &work, &pw)?;
+            println!(
+                "工作保管库已创建: {}（包内 {} 条笔记 / {} 个版本）",
+                work.display(),
+                st.notes,
+                st.versions
+            );
         }
         Cmd::Search { path, query, limit } => {
             let v = open_vault(&path)?;

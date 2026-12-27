@@ -116,7 +116,8 @@ pub fn latest_version_body(vault: &Vault, note_id: &str) -> Result<Option<String
     }
 }
 
-/// 软删除：移入回收站（路径改写到 .__trash/ 前缀），从搜索索引移除，历史保留
+/// 软删除：移入回收站（路径改写到 .__trash/ 前缀），从搜索索引移除，历史保留。
+/// 更新 updated_time，让删除状态在同步合并时参与新旧判定。
 pub fn delete_note(vault: &Vault, note_id: &str) -> Result<(), VaultError> {
     let conn = vault.conn();
     let path: String = conn
@@ -127,14 +128,15 @@ pub fn delete_note(vault: &Vault, note_id: &str) -> Result<(), VaultError> {
         )
         .map_err(|_| VaultError::Other(format!("笔记不存在（或已在回收站）: {}", note_id)))?;
     conn.execute(
-        "UPDATE notes SET trashed = 1, path = ?2 WHERE id = ?1",
-        params![note_id, format!(".__trash/{}", path)],
+        "UPDATE notes SET trashed = 1, path = ?2, updated_time = ?3 WHERE id = ?1",
+        params![note_id, format!(".__trash/{}", path), crypto::now_ms()],
     )?;
     conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", [note_id])?;
     Ok(())
 }
 
 /// 从回收站恢复。若原路径已被新笔记占用，文件名追加「(已恢复)」。返回恢复后的路径。
+/// 同样更新 updated_time（恢复动作在同步时也参与新旧判定）。
 pub fn restore_note(vault: &Vault, note_id: &str) -> Result<String, VaultError> {
     let conn = vault.conn();
     let trash_path: String = conn
@@ -162,8 +164,8 @@ pub fn restore_note(vault: &Vault, note_id: &str) -> Result<String, VaultError> 
         }
     }
     conn.execute(
-        "UPDATE notes SET trashed = 0, path = ?2 WHERE id = ?1",
-        params![note_id, final_path],
+        "UPDATE notes SET trashed = 0, path = ?2, updated_time = ?3 WHERE id = ?1",
+        params![note_id, final_path, crypto::now_ms()],
     )?;
     search::update_note(vault, note_id)?;
     Ok(final_path)

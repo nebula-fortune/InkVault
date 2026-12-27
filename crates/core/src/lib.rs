@@ -16,6 +16,7 @@ pub mod notes;
 pub mod recovery;
 pub mod schema;
 pub mod search;
+pub mod sync;
 pub mod vault;
 pub mod versioning;
 

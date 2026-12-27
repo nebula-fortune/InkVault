@@ -8,7 +8,7 @@ use dtj_core::search;
 use dtj_core::vault;
 use dtj_core::versioning;
 use dtj_core::Vault;
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use tempfile::TempDir;
 
 const RES_ID: &str = "11111111111111111111111111111111";
@@ -393,4 +393,84 @@ fn recovery_disabled_and_bad_phrase() {
     let (wrong_phrase, _) = dtj_core::recovery::generate_mnemonic();
     let err = Vault::open_with_recovery(&vp2, &wrong_phrase).unwrap_err();
     assert!(matches!(err, VaultError::AuthFailed));
+}
+
+#[test]
+fn sync_flow() {
+    let dir = TempDir::new().unwrap();
+    let va = dir.path().join("a.dtj");
+    let (v, _) = Vault::create(&va, "sync password 1", false).unwrap();
+
+    // A 设备初始状态
+    let (n1, _) = dtj_core::notes::create_note(&v, "工作/共享", "初始版本").unwrap();
+    let (n2, _) = dtj_core::notes::create_note(&v, "工作/将删除", "待删除内容").unwrap();
+    dtj_core::notes::create_note(&v, "工作/两台都有", "两边一样的初始").unwrap();
+
+    // 导出同步包（模拟放进网盘传到 B）
+    let bundle = dir.path().join("sync.dtjsync");
+    let size = dtj_core::sync::export_bundle(&v, &bundle).unwrap();
+    assert!(size > 0);
+    drop(v);
+
+    // B 设备：把包展开成工作保管库
+    let work_b = dir.path().join("b-work.dtj");
+    dtj_core::sync::unpack_bundle(&bundle, &work_b, "sync password 1").unwrap();
+
+    // B 设备：编辑共享笔记、新增远端笔记、删除一条
+    let vb = Vault::open(&work_b, "sync password 1").unwrap();
+    let n1b: String = vb
+        .conn()
+        .query_row("SELECT id FROM notes WHERE path = '工作/共享.md'", [], |r| r.get(0))
+        .unwrap();
+    dtj_core::notes::save_note(&vb, &n1b, "远端编辑").unwrap();
+    dtj_core::notes::create_note(&vb, "工作/远端新增", "只有 B 有").unwrap();
+    let n2b: String = vb
+        .conn()
+        .query_row("SELECT id FROM notes WHERE path = '工作/将删除.md'", [], |r| r.get(0))
+        .unwrap();
+    dtj_core::notes::delete_note(&vb, &n2b).unwrap();
+
+    // B 导出第二版同步包
+    let bundle2 = dir.path().join("sync2.dtjsync");
+    dtj_core::sync::export_bundle(&vb, &bundle2).unwrap();
+    drop(vb);
+
+    // A 设备：本地也编辑了共享笔记，但把 updated_time 拨回过去（保证远端较新）
+    let v = Vault::open(&va, "sync password 1").unwrap();
+    let local_body = "本地编辑";
+    dtj_core::notes::save_note(&v, &n1, local_body).unwrap();
+    let past = dtj_core::crypto::now_ms() - 600_000;
+    v.conn().execute("UPDATE notes SET updated_time = ?2 WHERE id = ?1", params![&n1, past]).unwrap();
+
+    // 合并（包内自带密钥参数，无需侧车文件）
+    let (rep, stats) = dtj_core::sync::merge_bundle(&v, &bundle2, "sync password 1").unwrap();
+    assert_eq!(stats.notes, 4);
+    assert_eq!(rep.added, 1); // 远端新增
+    assert_eq!(rep.applied, 2); // 共享笔记（远端较新）+ 删除状态（远端较新）
+    assert_eq!(rep.conflict_preserved, 1); // 共享笔记双方正文不同，本地版本已保留
+    assert_eq!(rep.notes_scanned, 4);
+
+    // 远端正文成为当前正文
+    let body: String =
+        v.conn().query_row("SELECT body FROM notes WHERE id = ?1", [&n1], |r| r.get(0)).unwrap();
+    assert_eq!(body, "远端编辑");
+
+    // 删除状态同步过来
+    let trashed: i64 =
+        v.conn().query_row("SELECT trashed FROM notes WHERE id = ?1", [&n2], |r| r.get(0)).unwrap();
+    assert_eq!(trashed, 1);
+
+    // 本地正文没有丢：在 merge 版本里能找回
+    let versions = dtj_core::versioning::list_versions(&v, &n1).unwrap();
+    // create(1) + 本地 save(2) + merge 保留本地(3) + 远端版本顺延(4,5)
+    assert_eq!(versions.len(), 5);
+    let found = (1..=versions.len() as i64)
+        .any(|s| dtj_core::versioning::version_body(&v, &n1, s).unwrap() == local_body);
+    assert!(found, "本地编辑的正文必须在版本历史中");
+
+    // 搜索反映合并后的状态
+    let hits = dtj_core::search::search(&v, "远端新增", 5).unwrap();
+    assert_eq!(hits.len(), 1);
+    let hits = dtj_core::search::search(&v, "远端编辑", 5).unwrap();
+    assert_eq!(hits.len(), 1);
 }
