@@ -2,16 +2,16 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>dtj</title>
+  <title>墨匣 InkVault</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <!-- 解锁屏 -->
   <div id="unlock-screen" class="unlock">
     <div class="unlock-card">
-      <h1>🔐 dtj</h1>
-      <p class="muted">本地加密笔记保管库</p>
-      <label>保管库文件</label>
+      <h1>🔐 墨匣 InkVault</h1>
+      <p class="muted">墨匣 InkVault —— 本地加密笔记保管库</p>
+      <label>保管库文件（留空 = 上次使用的）</label>
       <input id="vault-path" type="text" placeholder="例如 /home/user/notes.dtj" />
       <label>主密码</label>
       <input id="vault-password" type="password" placeholder="主密码（或下方按钮改用恢复密钥）" />
@@ -30,6 +30,7 @@
       <input id="search-box" type="search" placeholder="搜索笔记（支持中文分词）…" />
       <span id="status" class="muted"></span>
       <button id="btn-new" class="ghost">＋ 新建笔记</button>
+      <button id="btn-update" class="ghost">⬇ 检查更新</button>
       <button id="btn-lock" class="ghost">🔒 锁定</button>
     </header>
     <div class="layout">
@@ -63,6 +64,18 @@
         <button id="btn-new-cancel" class="ghost">取消</button>
       </div>
       <div id="new-error" class="error"></div>
+    </div>
+  </div>
+
+  <!-- 更新浮层 -->
+  <div id="update-overlay" class="overlay hidden">
+    <div class="overlay-card">
+      <h3>软件更新</h3>
+      <div id="update-body" class="muted">正在检查…</div>
+      <div class="row">
+        <button id="btn-update-install" class="primary hidden">立即更新</button>
+        <button id="btn-update-close" class="ghost">关闭</button>
+      </div>
     </div>
   </div>
 

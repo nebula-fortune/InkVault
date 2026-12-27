@@ -6,7 +6,7 @@
 //! 先做检查点快照再锁定。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,8 @@ use base64::Engine as _;
 use dtj_core::Vault;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_updater::UpdaterExt;
 
 struct Session {
     vault: Vault,
@@ -58,23 +59,31 @@ fn summary(vault: &Vault) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "notes": notes, "trashed": trashed, "versions": versions }))
 }
 
-fn open_and_store(state: &AppState, vault: Vault) -> Result<serde_json::Value, String> {
+fn open_and_store(state: &AppState, vault: Vault, path: &str) -> Result<serde_json::Value, String> {
     let s = summary(&vault)?;
     let mut g = state.session.lock().map_err(|_| "内部状态错误".to_string())?;
     *g = Some(Session { vault, last_activity: Instant::now() });
+    // 记住这次用的保管库，下次启动预填
+    let _ = dtj_core::config::save_last_vault(Path::new(path));
     Ok(s)
 }
 
 #[tauri::command]
 fn open_vault(state: State<AppState>, path: String, password: String) -> Result<serde_json::Value, String> {
     let vault = Vault::open(&PathBuf::from(&path), &password).map_err(|e| e.to_string())?;
-    open_and_store(&state, vault)
+    open_and_store(&state, vault, &path)
 }
 
 #[tauri::command]
 fn open_vault_recovery(state: State<AppState>, path: String, recovery: String) -> Result<serde_json::Value, String> {
     let vault = Vault::open_with_recovery(&PathBuf::from(&path), &recovery).map_err(|e| e.to_string())?;
-    open_and_store(&state, vault)
+    open_and_store(&state, vault, &path)
+}
+
+/// 解锁屏预填：上次使用的保管库
+#[tauri::command]
+fn default_vault() -> Option<String> {
+    dtj_core::config::last_vault()
 }
 
 /// 锁定：先为未快照的改动做检查点，再关闭连接
@@ -356,6 +365,64 @@ fn list_trashed(state: State<AppState>) -> Result<Vec<serde_json::Value>, String
     })
 }
 
+// ---- 自动更新 ----
+
+/// 更新端点：默认用配置里的；DTJ_UPDATE_ENDPOINT 可覆盖（本地测试/换源）
+fn updater_builder(
+    app: &AppHandle,
+) -> Result<tauri_plugin_updater::UpdaterBuilder, String> {
+    let mut b = app.updater_builder();
+    if let Ok(ep) = std::env::var("DTJ_UPDATE_ENDPOINT") {
+        if !ep.is_empty() {
+            let u = url::Url::parse(&ep).map_err(|e| format!("DTJ_UPDATE_ENDPOINT 无效: {e}"))?;
+            b = b.endpoints(vec![u]).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(b)
+}
+
+#[derive(serde::Serialize)]
+struct UpdateInfo {
+    version: String,
+    current: String,
+    notes: Option<String>,
+}
+
+async fn do_check(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
+    let updater = updater_builder(app)?.build().map_err(|e| e.to_string())?;
+    let update = updater.check().await.map_err(|e| e.to_string())?;
+    Ok(update.map(|u| UpdateInfo {
+        version: u.version.clone(),
+        current: u.current_version.clone(),
+        notes: u.body.clone(),
+    }))
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    do_check(&app).await
+}
+
+/// 下载并安装更新；安装后由插件自动重启（deb 走 dpkg -i，会弹系统授权窗口）
+#[tauri::command]
+async fn update_install(app: AppHandle) -> Result<String, String> {
+    let updater = updater_builder(&app)?
+        .restart_after_install(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("当前已是最新版本")?;
+    let version = update.version.clone();
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(format!("更新 {version} 已安装，应用即将重启"))
+}
+
 fn main() {
     let idle_secs: u64 = std::env::var("DTJ_IDLE_LOCK_SECS")
         .ok()
@@ -365,6 +432,21 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState { session: Mutex::new(None), idle_secs })
         .setup(|app| {
+            // 自动更新插件（桌面端）
+            #[cfg(desktop)]
+            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+
+            // 启动静默检查：有新版本就广播给界面（不打断使用）
+            let up_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                let _ = tauri::async_runtime::block_on(async {
+                    if let Ok(Some(info)) = do_check(&up_handle).await {
+                        let _ = up_handle.emit("update-available", &info);
+                    }
+                });
+            });
+
             // 托盘：显示窗口 / 立即锁定 / 退出
             let show = MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)?;
             let lock = MenuItem::with_id(app, "lock", "立即锁定", true, None::<&str>)?;
@@ -373,7 +455,7 @@ fn main() {
             let mut tray = TrayIconBuilder::with_id("dtj-tray")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .tooltip("dtj —— 加密笔记保管库")
+                .tooltip("墨匣 InkVault —— 加密笔记保管库")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => show_main_window(app),
                     "lock" => {
@@ -434,6 +516,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_vault,
             open_vault_recovery,
+            default_vault,
             lock,
             session_status,
             list_notes,
@@ -448,7 +531,9 @@ fn main() {
             restore_version,
             delete_note,
             restore_note,
-            list_trashed
+            list_trashed,
+            check_update,
+            update_install
         ])
         .run(tauri::generate_context!())
         .expect("dtj-app 运行失败");

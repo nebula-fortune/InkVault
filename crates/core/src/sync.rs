@@ -24,7 +24,6 @@ use crate::model::{BundleStats, MergeReport};
 use crate::notes;
 use crate::search;
 use crate::vault::Vault;
-use crate::versioning;
 
 const BUNDLE_MAGIC: &str = "DTJSYNC1 ";
 

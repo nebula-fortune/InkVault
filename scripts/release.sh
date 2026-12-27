@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# 墨匣 InkVault 发版脚本
+# 用法: scripts/release.sh <版本号>   （例如 scripts/release.sh 0.2.0）
+#
+# 前置条件:
+#   1. Gitee 私人令牌: ~/.config/gitee-token（仓库主人账号，projects 权限）
+#   2. 签名私钥: ~/.config/inkvault-signing/inkvault.key（无密码）
+#   3. 工作区干净、main 已同步
+# 流程: 测试 → 构建(release) → tauri 打包(deb+appimage, 自动签名)
+#       → 创建 Gitee 发行版 → 上传产物 → 更新仓库端点清单 → 推送
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+VER="${1:?用法: scripts/release.sh <版本号>}"
+TAG="v$VER"
+REPO_API="https://gitee.com/api/v5/repos/zhongyifeng-git-reporter/dt_joplin"
+KEY="$HOME/.config/inkvault-signing/inkvault.key"
+TOKEN_FILE="$HOME/.config/gitee-token"
+
+[ -f "$KEY" ] || { echo "缺少签名私钥: $KEY"; exit 1; }
+[ -f "$TOKEN_FILE" ] || { echo "缺少 Gitee 令牌: $TOKEN_FILE"; exit 1; }
+TOKEN=$(cat "$TOKEN_FILE")
+
+echo "== 0) 版本一致性 =="
+grep -q "version = \"$VER\"" Cargo.toml || { echo "请先把 Cargo.toml workspace.version 改成 $VER"; exit 1; }
+grep -q "\"version\": \"$VER\"" crates/app/tauri.conf.json || { echo "请同步 crates/app/tauri.conf.json 的 version"; exit 1; }
+
+echo "== 1) 全量测试 =="
+cargo test 2>&1 | grep -E 'FAILED' && { echo "测试失败"; exit 1; } || echo "测试通过"
+
+echo "== 2) 构建 + 打包（签名自动进行） =="
+export TAURI_SIGNING_PRIVATE_KEY_PATH="$KEY"
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+cargo build --release
+cargo tauri build --bundles deb,appimage
+
+DEB=$(ls target/release/bundle/deb/*_${VER}_amd64.deb | head -1)
+APPIMAGE=$(ls target/release/bundle/appimage/*_${VER}_amd64.AppImage | head -1)
+echo "产物: $DEB / $APPIMAGE"
+
+echo "== 3) 创建 Gitee 发行版（tag $TAG） =="
+python3 - "$VER" "$REPO_API" "$TOKEN" << 'PYEOF'
+import json, sys, urllib.request
+ver, api, token = sys.argv[1], sys.argv[2], sys.argv[3]
+body = f"""墨匣 InkVault v{ver}
+
+安装（amd64）：
+- deb：`sudo dpkg -i InkVault_{ver}_amd64.deb`
+- AppImage：`chmod +x InkVault_{ver}_amd64.AppImage && ./InkVault_{ver}_amd64.AppImage`
+- 便携 CLI：本仓库构建，或用 deb 里的 /usr/bin/inkvault
+"""
+req = urllib.request.Request(
+    f"{api}/releases",
+    data=json.dumps({"tag_name": f"v{ver}", "target_commitish": "main",
+                     "name": f"InkVault v{ver}", "body": body, "prerelease": False}).encode(),
+    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+d = json.load(urllib.request.urlopen(req, timeout=60))
+print("发行版 id:", d["id"])
+open("/tmp/inkvault-release-id", "w").write(str(d["id"]))
+PYEOF
+REL_ID=$(cat /tmp/inkvault-release-id)
+
+echo "== 4) 上传产物与签名 =="
+upload() { # $1=文件 $2=内容类型
+  curl -sS -m 600 -X POST -H "Authorization: Bearer $TOKEN" \
+    -F "file=@$1" \
+    "$REPO_API/releases/$REL_ID/attach_files" | grep -o '"browser_download_url":"[^"]*"' | head -1
+  echo "  ↑ $(basename "$1")"
+}
+upload "$DEB" application/vnd.debian.binary-package
+upload "$DEB.sig" text/plain
+upload "$APPIMAGE" application/vnd.appimage
+upload "$APPIMAGE.sig" text/plain
+
+echo "== 5) 更新端点清单 updates/latest.json =="
+SIG_DEB=$(cat "$DEB.sig")
+SIG_APP=$(cat "$APPIMAGE.sig")
+PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+python3 - "$VER" "$SIG_DEB" "$SIG_APP" "$PUB_DATE" << 'PYEOF'
+import json, sys
+ver, sig_deb, sig_app, date = sys.argv[1:]
+m = {
+    "version": ver,
+    "notes": f"墨匣 InkVault v{ver}",
+    "pub_date": date,
+    "platforms": {
+        "linux-x86_64": {
+            "url": f"https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v{ver}/InkVault_{ver}_amd64.deb",
+            "signature": sig_deb,
+        }
+    },
+}
+open("updates/latest.json", "w", encoding="utf-8").write(json.dumps(m, ensure_ascii=False, indent=2))
+# AppImage 的签名留给下一版脚本增强：platforms 里可加 appimage 专用条目
+PYEOF
+
+echo "== 6) 提交并推送端点清单 =="
+git add updates/latest.json
+git commit -m "chore: 更新端点清单 → v$VER"
+git push
+echo "✅ v$VER 发布完成: https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/tag/$TAG"
+echo "（AppImage 的下载 URL 需与端点清单核对一次：uploads 里 AppImage 的 browser_download_url 若因文件名不同而不同，请手动改 updates/latest.json 后再推）"

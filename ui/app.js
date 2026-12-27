@@ -394,6 +394,67 @@ $('btn-new-create').onclick = createNew;
 $('btn-new-cancel').onclick = () => $('new-overlay').classList.add('hidden');
 $('new-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') createNew(); });
 
+/* 更新检查与安装 */
+let pendingUpdate = null;
+
+async function checkUpdate() {
+  const overlay = $('update-overlay');
+  overlay.classList.remove('hidden');
+  $('update-body').textContent = '正在检查更新…';
+  $('btn-update-install').classList.add('hidden');
+  try {
+    const info = await invoke('check_update');
+    if (info) {
+      pendingUpdate = info;
+      $('update-body').textContent =
+        `发现新版本 ${info.version}（当前 ${info.current}）` +
+        (info.notes ? `\n\n${info.notes}` : '');
+      $('btn-update-install').classList.remove('hidden');
+    } else {
+      $('update-body').textContent = '已是最新版本 ✓';
+    }
+  } catch (e) {
+    $('update-body').textContent = '检查失败: ' + e;
+  }
+}
+
+$('btn-update').onclick = checkUpdate;
+$('btn-update-close').onclick = () => $('update-overlay').classList.add('hidden');
+$('btn-update-install').onclick = async () => {
+  $('update-body').textContent = '下载安装中…（可能弹出系统授权窗口）完成后应用将自动重启';
+  try {
+    const msg = await invoke('update_install');
+    $('update-body').textContent = msg;
+  } catch (e) {
+    $('update-body').textContent = '更新失败: ' + e;
+  }
+};
+
+/* 启动静默检查结果：有新版本时弹提示 */
+(async () => {
+  try {
+    const { listen } = window.__TAURI__.event;
+    await listen('update-available', (e) => {
+      pendingUpdate = e.payload;
+      $('update-body').textContent =
+        `发现新版本 ${e.payload.version}（当前 ${e.payload.current}）`;
+      $('update-overlay').classList.remove('hidden');
+      $('btn-update-install').classList.remove('hidden');
+    });
+  } catch (_) {}
+})();
+
+/* 启动：预填上次使用的保管库，光标聚焦到密码框 */
+(async () => {
+  try {
+    const last = await invoke('default_vault');
+    if (last) {
+      $('vault-path').value = last;
+      $('vault-password').focus();
+    }
+  } catch (_) { /* 首次使用无记录 */ }
+})();
+
 /* 状态轮询：空闲超时自动锁定后弹回解锁屏 */
 setInterval(async () => {
   try {

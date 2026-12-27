@@ -6,6 +6,7 @@
 //! - 搜索：jieba 分词 + FTS5，索引在加密库内
 //! - Joplin 导入：database.sqlite + resources/，修订 diff 原样暂存待回放
 
+pub mod config;
 pub mod crypto;
 pub mod error;
 pub mod export;

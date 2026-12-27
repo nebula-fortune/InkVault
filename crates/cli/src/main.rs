@@ -1,6 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use dtj_core::import::{self, ImportOptions};
 use dtj_core::notes;
@@ -10,7 +10,7 @@ use dtj_core::versioning;
 use dtj_core::Vault;
 
 #[derive(Parser)]
-#[command(name = "dtj", version, about = "dtj —— 本地加密笔记保管库（SQLCipher 整库加密 · 版本管理 · Joplin 导入）")]
+#[command(name = "inkvault", version, about = "墨匣 InkVault —— 本地加密笔记保管库（SQLCipher 整库加密 · 版本管理 · Joplin 导入）")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -21,7 +21,8 @@ enum Cmd {
     /// 创建新的加密保管库
     Init {
         /// 保管库文件路径，例如 notes.dtj
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 不生成恢复密钥（不建议）
         #[arg(long)]
         no_recovery: bool,
@@ -29,27 +30,32 @@ enum Cmd {
     /// 修改主密码
     Passwd {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
     },
     /// 用恢复密钥重置主密码（忘记主密码时使用）
     Recover {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
     },
     /// 重新生成恢复密钥（旧的随即失效）
     RecoveryRotate {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
     },
     /// 保管库统计信息
     Stats {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
     },
     /// 列出笔记
     Notes {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 按路径前缀过滤
         #[arg(long)]
         folder: Option<String>,
@@ -57,7 +63,8 @@ enum Cmd {
     /// 显示笔记内容
     Show {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 笔记 id 或路径
         target: String,
     },
@@ -85,7 +92,8 @@ enum Cmd {
     /// 显示笔记某个历史版本的内容
     ShowVersion {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 笔记 id 或路径
         note: String,
         /// 版本序号
@@ -95,26 +103,30 @@ enum Cmd {
     /// 新建笔记（用 $EDITOR 编辑初始内容；内容未改动则取消）
     New {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 笔记路径，例如 "工作/项目A/新笔记"
         note_path: String,
     },
     /// 编辑笔记正文（用 $EDITOR；保存时自动生成版本）
     Edit {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 笔记 id 或路径
         note: String,
     },
     /// 检查点：为正文有变化但尚未生成版本的笔记补快照
     Checkpoint {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
     },
     /// 对比历史版本与当前正文（--to-seq 给出则对比两个版本），输出统一 diff
     Diff {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 笔记 id 或路径
         note: String,
         /// 基准版本序号
@@ -127,33 +139,38 @@ enum Cmd {
     /// 软删除笔记（移入回收站，可恢复，历史保留）
     Delete {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 笔记 id 或路径
         note: String,
     },
     /// 从回收站恢复笔记
     UnDelete {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 笔记 id 或路径
         note: String,
     },
     /// 列出回收站
     Trash {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
     },
     /// 导出同步包（整库单文件加密快照，密码同保管库；可放网盘/Syncthing 在设备间传递）
     SyncExport {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 输出文件，例如 /sync 目录/notes-20261227.dtjsync
         out: PathBuf,
     },
     /// 合并同步包（同一保管库的另一份副本；远端较新者胜，输家内容自动存为版本）
     SyncMerge {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 同步包文件
         bundle: PathBuf,
     },
@@ -162,12 +179,16 @@ enum Cmd {
         /// 同步包文件
         bundle: PathBuf,
         /// 工作保管库路径
-        work: PathBuf,
+        /// 工作保管库路径（留空 = ~/notes.dtj）
+        work: Option<PathBuf>,
     },
+    /// 检查更新（读取更新端点清单，比较版本号）
+    CheckUpdate {},
     /// 全文搜索
     Search {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 搜索词
         query: String,
         /// 最多返回条数
@@ -177,7 +198,8 @@ enum Cmd {
     /// 导出为普通文件夹（Markdown + attachments）
     Export {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 输出目录
         out: PathBuf,
         /// 目标目录已存在时覆盖
@@ -187,14 +209,16 @@ enum Cmd {
     /// 列出笔记的版本历史
     Versions {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 笔记 id 或路径
         note: String,
     },
     /// 为笔记创建命名快照
     Snapshot {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 笔记 id 或路径
         note: String,
         /// 快照名称
@@ -204,7 +228,8 @@ enum Cmd {
     /// 恢复到指定版本（恢复动作本身会生成新版本，不覆盖历史）
     Restore {
         /// 保管库文件
-        path: PathBuf,
+        /// 保管库文件（留空 = 上次使用的；init 留空 = ~/notes.dtj）
+        path: Option<PathBuf>,
         /// 笔记 id 或路径
         note: String,
         /// 版本序号
@@ -258,9 +283,40 @@ fn resolve_note(v: &Vault, target: &str) -> Result<(String, String, String)> {
     bail!("找不到笔记: {}", target);
 }
 
-fn open_vault(path: &PathBuf) -> Result<Vault> {
+/// 路径省略（None 或空）时取上次使用的保管库
+fn resolve_existing(path: Option<&Path>) -> Result<PathBuf> {
+    match path.filter(|p| !p.as_os_str().is_empty()) {
+        Some(p) => Ok(p.to_path_buf()),
+        None => match dtj_core::config::last_vault() {
+            Some(v) if Path::new(&v).exists() => Ok(PathBuf::from(v)),
+            Some(v) => bail!("上次使用的保管库不存在: {}（显式传路径或重新创建）", v),
+            None => bail!("未指定保管库，也没有使用记录（先 dtj init 创建，或显式传路径）"),
+        },
+    }
+}
+
+/// 创建类命令的目标路径：省略时默认 ~/notes.dtj
+fn resolve_create(path: Option<&Path>) -> Result<PathBuf> {
+    match path.filter(|p| !p.as_os_str().is_empty()) {
+        Some(p) => Ok(p.to_path_buf()),
+        None => {
+            let home = std::env::var("HOME").unwrap_or_default();
+            if home.is_empty() {
+                bail!("无法确定默认位置（HOME 未设置），请显式传路径");
+            }
+            Ok(PathBuf::from(home).join("notes.dtj"))
+        }
+    }
+}
+
+fn open_vault(path: Option<&Path>) -> Result<Vault> {
+    let p = resolve_existing(path)?;
     let pw = prompt_existing()?;
-    Vault::open(path, &pw).map_err(Into::into)
+    let v = Vault::open(&p, &pw).map_err(Into::into);
+    if v.is_ok() {
+        let _ = dtj_core::config::save_last_vault(&p);
+    }
+    v
 }
 
 fn print_mnemonic(phrase: &str, path: &PathBuf) -> Result<()> {
@@ -326,9 +382,11 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Init { path, no_recovery } => {
+            let path = resolve_create(path.as_deref())?;
             let pw = prompt_new()?;
             let (v, recovery) = Vault::create(&path, &pw, !no_recovery)?;
             drop(v);
+            let _ = dtj_core::config::save_last_vault(&path);
             println!("保管库已创建: {}", path.display());
             println!("密钥参数文件: {}", dtj_core::crypto::kdf_file_path(&path).display());
             if let Some(phrase) = recovery {
@@ -337,24 +395,29 @@ fn run() -> Result<()> {
             println!("重要: 请另外备份密钥参数文件。它丢失或主密码遗忘（且无恢复密钥），数据都无法恢复。");
         }
         Cmd::Recover { path } => {
+            let path = resolve_existing(path.as_deref())?;
             let phrase = rpassword::prompt_password("恢复密钥（12 个英文单词）: ")?;
             let new = prompt_new()?;
             vault::reset_password_with_recovery(&path, &phrase, &new)?;
             println!("主密码已重置，恢复密钥仍然有效。");
         }
         Cmd::RecoveryRotate { path } => {
+            let path = resolve_existing(path.as_deref())?;
             let old = prompt_existing()?;
             let phrase = vault::rotate_recovery(&path, &old)?;
             print_mnemonic(&phrase, &path)?;
         }
         Cmd::Passwd { path } => {
+            let path = resolve_existing(path.as_deref())?;
             let old = prompt_existing()?;
             let new = prompt_new()?;
             vault::change_password(&path, &old, &new)?;
             println!("主密码已修改（立即生效，无需重加密）。");
         }
         Cmd::Stats { path } => {
-            let v = open_vault(&path)?;
+            let path = resolve_existing(path.as_deref())?;
+            let v = open_vault(Some(&path))?;
+            let path = v.db_path.clone();
             let c = v.conn();
             let one = |sql: &str| -> Result<i64> { Ok(c.query_row(sql, [], |r| r.get(0))?) };
             let notes = one("SELECT COUNT(*) FROM notes WHERE trashed = 0")?;
@@ -378,7 +441,7 @@ fn run() -> Result<()> {
             println!("密钥:        Argon2id m={} t={} p={}", v.kdf.m_cost, v.kdf.t_cost, v.kdf.p_cost);
         }
         Cmd::Notes { path, folder } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let conn = v.conn();
             let like = folder.as_ref().map(|f| format!("{}%", f));
             let mut stmt =
@@ -393,7 +456,7 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Show { path, target } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let (id, p, t) = resolve_note(&v, &target)?;
             let body: String = v.conn().query_row("SELECT body FROM notes WHERE id = ?1", [&id], |r| r.get(0))?;
             println!("路径: {}", p);
@@ -413,8 +476,8 @@ fn run() -> Result<()> {
                 println!("正文总量: {}", human_size(st.body_bytes));
                 return Ok(());
             }
-            let vp = vault_path.context("导入需要 --vault 指定保管库文件")?;
-            let v = open_vault(&vp)?;
+            let vp = resolve_existing(vault_path.as_deref())?;
+            let v = open_vault(Some(vp.as_path()))?;
             let opts = ImportOptions { resources_dir: resources.clone(), import_trashed: false };
             let rep = import::import(&v, &db, &opts)?;
             println!("导入完成:");
@@ -444,7 +507,7 @@ fn run() -> Result<()> {
             println!("重建正文总量: {}", human_size(st.total_reconstructed_bytes));
         }
         Cmd::ShowVersion { path, note, seq } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let (id, p, _) = resolve_note(&v, &note)?;
             let body = versioning::version_body(&v, &id, seq)?;
             println!("{} 版本 #{}", p, seq);
@@ -452,7 +515,7 @@ fn run() -> Result<()> {
             println!("{}", body);
         }
         Cmd::New { path, note_path } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let normalized = notes::normalize_path(&note_path);
             let title = normalized.rsplit('/').next().unwrap_or("无标题").trim_end_matches(".md");
             let template = format!("# {}\n\n", title);
@@ -466,7 +529,7 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Edit { path, note } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let (id, p, _) = resolve_note(&v, &note)?;
             let body: String =
                 v.conn().query_row("SELECT body FROM notes WHERE id = ?1", [&id], |r| r.get(0))?;
@@ -480,12 +543,12 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Checkpoint { path } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let n = notes::checkpoint(&v, "lock")?;
             println!("检查点完成：{} 条笔记生成快照。", n);
         }
         Cmd::Diff { path, note, seq, to_seq } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let (id, p, _) = resolve_note(&v, &note)?;
             let text = match to_seq {
                 Some(to) => dtj_core::versioning::diff_versions(&v, &id, seq, to)?,
@@ -498,19 +561,19 @@ fn run() -> Result<()> {
             print!("{}", text);
         }
         Cmd::Delete { path, note } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let (id, p, _) = resolve_note(&v, &note)?;
             notes::delete_note(&v, &id)?;
             println!("已移入回收站: {}（用 trash / undelete 查看、恢复）", p);
         }
         Cmd::UnDelete { path, note } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let (id, _, _) = resolve_note(&v, &note)?;
             let fp = notes::restore_note(&v, &id)?;
             println!("已恢复: {}", fp);
         }
         Cmd::Trash { path } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let rows = notes::list_trashed(&v)?;
             if rows.is_empty() {
                 println!("（回收站为空）");
@@ -521,7 +584,7 @@ fn run() -> Result<()> {
             }
         }
         Cmd::SyncExport { path, out } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let size = dtj_core::sync::export_bundle(&v, &out)?;
             println!(
                 "同步包已导出: {}（{}，{} 条笔记）",
@@ -535,7 +598,7 @@ fn run() -> Result<()> {
             println!("提示: 把包放进网盘/Syncthing 传到另一台设备后，用 sync-merge 合并。");
         }
         Cmd::SyncMerge { path, bundle } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             println!("输入同步包的密码（通常与保管库相同）:");
             let pw = prompt_existing()?;
             let (rep, stats) = dtj_core::sync::merge_bundle(&v, &bundle, &pw)?;
@@ -552,9 +615,11 @@ fn run() -> Result<()> {
             }
         }
         Cmd::SyncUnpack { bundle, work } => {
+            let work = resolve_create(work.as_deref())?;
             println!("输入同步包的密码（通常与保管库相同）:");
             let pw = prompt_existing()?;
             let st = dtj_core::sync::unpack_bundle(&bundle, &work, &pw)?;
+            let _ = dtj_core::config::save_last_vault(&work);
             println!(
                 "工作保管库已创建: {}（包内 {} 条笔记 / {} 个版本）",
                 work.display(),
@@ -562,8 +627,40 @@ fn run() -> Result<()> {
                 st.versions
             );
         }
+        Cmd::CheckUpdate {} => {
+            let endpoint = std::env::var("DTJ_UPDATE_ENDPOINT").unwrap_or_else(|_| {
+                "https://gitee.com/zhongyifeng-git-reporter/dt_joplin/raw/main/updates/latest.json".to_string()
+            });
+            let body = ureq::get(&endpoint)
+                .timeout(std::time::Duration::from_secs(15))
+                .call()
+                .map_err(|e| anyhow::anyhow!("无法获取更新清单: {e}"))?
+                .into_string()
+                .map_err(|e| anyhow::anyhow!("更新清单编码错误: {e}"))?;
+            let v: serde_json::Value = serde_json::from_str(&body)?;
+            let latest = v["version"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("更新清单缺少 version 字段"))?
+                .trim_start_matches('v')
+                .to_string();
+            let current = env!("CARGO_PKG_VERSION");
+            let parse = |v: &str| -> Vec<u64> {
+                v.split('.').map(|x| x.parse().unwrap_or(0)).collect()
+            };
+            let (a, b) = (parse(&latest), parse(current));
+            let newer = a > b;
+            if newer {
+                println!("发现新版本: {latest}（当前 {current}）");
+                if let Some(url) = v["platforms"]["linux-x86_64"]["url"].as_str() {
+                    println!("下载: {url}");
+                }
+                println!("deb 安装的用户重新 dpkg -i 即可；GUI 内也可直接检查更新");
+            } else {
+                println!("已是最新（{current}）");
+            }
+        }
         Cmd::Search { path, query, limit } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let hits = search::search(&v, &query, limit)?;
             if hits.is_empty() {
                 println!("（无结果）");
@@ -573,14 +670,14 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Export { path, out, force } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let opts = dtj_core::export::ExportOptions { force, write_attachments: true };
             let rep = dtj_core::export::export(&v, &out, &opts)?;
             println!("导出完成: {} 条笔记, {} 个附件 → {}", rep.notes, rep.attachments, out.display());
             println!("提示: 导出内容为明文，请妥善处理或及时删除。");
         }
         Cmd::Versions { path, note } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let (id, p, _) = resolve_note(&v, &note)?;
             let list = versioning::list_versions(&v, &id)?;
             println!("{}（{}）", p, id);
@@ -592,13 +689,13 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Snapshot { path, note, name } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let (id, p, _) = resolve_note(&v, &note)?;
             let seq = versioning::snapshot(&v, &id, "manual", &name)?;
             println!("已创建快照 {} #{}：{}", p, seq, name);
         }
         Cmd::Restore { path, note, seq } => {
-            let v = open_vault(&path)?;
+            let v = open_vault(path.as_deref())?;
             let (id, p, _) = resolve_note(&v, &note)?;
             let new_seq = versioning::restore(&v, &id, seq)?;
             println!("已把 {} 恢复到 #{}，生成新版本 #{}", p, seq, new_seq);

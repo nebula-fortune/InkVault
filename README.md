@@ -1,11 +1,13 @@
-# dt_joplin（dtj）
+# 墨匣 InkVault
+
+> 原内部代号 dtj（源自目录名），正式名 **墨匣 / InkVault**：墨 = 手稿，匣 = 上锁的匣子。
 
 本地加密笔记保管库：SQLCipher 整库加密 · 启动密码 · 版本管理 · Joplin 导入。
 
 ## 安装（v0.1.0，amd64）
 
 - 安装包：`sudo dpkg -i dtj_0.1.0_amd64.deb`（装完在应用菜单出现「dtj」，含 CLI 与 GUI）
-- 便携版：解压 `dtj-v0.1.0-x86_64-linux.tar.gz`，直接运行其中的 `dtj`（命令行）或 `dtj-app`（图形界面）
+- 便携版：解压 `dtj-v0.1.0-x86_64-linux.tar.gz`，直接运行其中的 `inkvault`（命令行）或 `inkvault-gui`（图形界面）
 - 附件与 SHA256 见仓库的 Release 页面
 
 # 开源协议
@@ -24,7 +26,28 @@ Copyright (C) 2026 DTCloud
 cargo build --release
 ```
 
-## 常用命令
+## 自动更新（GUI）
+
+GUI 内置更新器（minisign 签名校验，不可绕过）：
+
+- **检查**：主界面「⬇ 检查更新」按钮，启动后也会静默检查一次（发现新版本弹提示）
+- **安装**：确认后下载并安装（deb 走 `dpkg -i`，会弹系统授权窗口；AppImage 直接替换），完成后自动重启
+- **端点**：仓库内的 [updates/latest.json](updates/latest.json)（发版脚本自动更新），CLI 也可 `inkvault check-update` 手动查看
+- 发版人流程见 [scripts/release.sh](scripts/release.sh)（测试→构建→签名→上传→更新端点，一条命令）
+
+# 默认保管库
+
+所有命令的保管库路径都**可以省略**：程序会记住上次使用的保管库（存在
+`~/.config/dtj/config.json`，只记路径不涉密），下次直接：
+
+```sh
+cargo run -p dtj-cli -- stats          # 省略路径 = 上次使用的保管库
+cargo run -p dtj-cli -- init           # 省略路径 = ~/notes.dtj
+```
+
+GUI 启动时也会自动预填上次的保管库文件，只需要输入密码。
+
+# 常用命令
 
 ```sh
 # 创建保管库（提示设置主密码，并一次性展示 12 词恢复密钥；--no-recovery 可跳过）
@@ -73,7 +96,7 @@ cargo run -p dtj-cli -- sync-export notes-b.dtj /sync目录/notes-b.dtjsync
 cargo run -p dtj-cli -- sync-merge notes.dtj --bundle /sync目录/notes-b.dtjsync
 
 # 其他
-cargo run -p dtj-cli -- stats notes.dtj
+cargo run -p dtj-cli -- stats          # 也可省略 notes.dtj（用上次使用的）
 cargo run -p dtj-cli -- passwd notes.dtj            # 改密码：立即生效，无需重加密
 cargo run -p dtj-cli -- recover notes.dtj           # 忘记主密码：用 12 词恢复密钥重置
 cargo run -p dtj-cli -- recovery-rotate notes.dtj   # 重新生成恢复密钥（旧的失效）

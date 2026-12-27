@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主窗口默认能力：核心事件/窗口 API + 更新器",
+  "windows": ["main"],
+  "permissions": ["core:default", "updater:default"]
+}
