@@ -8,6 +8,16 @@
 - 便携版：解压 `dtj-v0.1.0-x86_64-linux.tar.gz`，直接运行其中的 `dtj`（命令行）或 `dtj-app`（图形界面）
 - 附件与 SHA256 见仓库的 Release 页面
 
+# 开源协议
+
+本项目以 **AGPL-3.0-or-later** 协议开源（见 [LICENSE](LICENSE)）：任何人可自由使用、
+修改、分发，分发或将其作为网络服务提供时须以同协议开源修改内容。
+
+Copyright (C) 2026 DTCloud
+
+> dtj 可以读取/导入 Joplin 的数据格式以便用户迁移，本项目与 Joplin（JOPLIN SAS）
+> 无隶属关系；Joplin® 是 JOPLIN SAS 的注册商标。
+
 # 构建
 
 ```sh
