@@ -24,6 +24,14 @@ jobs:
         with:
           tool: tauri-cli
 
+      - name: Point OpenSSL to the preinstalled copy (SQLCipher needs it)
+        shell: pwsh
+        run: |
+          $ossldir = 'C:\Program Files\OpenSSL'
+          if (-not (Test-Path $ossldir)) { $ossldir = 'C:\Program Files\OpenSSL-Win64' }
+          if (-not (Test-Path $ossldir)) { throw "OpenSSL not found on runner" }
+          "OPENSSL_DIR=$ossldir" >> $env:GITHUB_ENV
+
       - name: Read version from tauri.conf.json
         id: ver
         shell: pwsh
