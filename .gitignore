@@ -8,3 +8,4 @@
 
 # Tauri 构建时生成的 schema
 crates/app/gen/
+/release/
