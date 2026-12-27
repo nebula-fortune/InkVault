@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use dtj_core::Vault;
-use tauri::{Manager, State};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, State, WindowEvent};
 
 struct Session {
     vault: Vault,
@@ -76,15 +78,21 @@ fn open_vault_recovery(state: State<AppState>, path: String, recovery: String) -
 }
 
 /// 锁定：先为未快照的改动做检查点，再关闭连接
-#[tauri::command]
-fn lock(state: State<AppState>) -> Result<serde_json::Value, String> {
-    let snapshotted = with_session(&state, |vault| {
+fn lock_now(state: &AppState) -> usize {
+    let snapshotted = with_session(state, |vault| {
         dtj_core::notes::checkpoint(vault, "lock").map_err(|e| e.to_string())
     })
     .unwrap_or(0);
-    let mut g = state.session.lock().map_err(|_| "内部状态错误".to_string())?;
-    *g = None; // 连接关闭，主密钥随内存释放
-    Ok(serde_json::json!({ "snapshotted": snapshotted }))
+    if let Ok(mut g) = state.session.lock() {
+        *g = None; // 连接关闭，主密钥随内存释放
+    }
+    snapshotted
+}
+
+#[tauri::command]
+fn lock(state: State<AppState>) -> Result<serde_json::Value, String> {
+    let n = lock_now(&state);
+    Ok(serde_json::json!({ "snapshotted": n }))
 }
 
 #[tauri::command]
@@ -357,6 +365,39 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState { session: Mutex::new(None), idle_secs })
         .setup(|app| {
+            // 托盘：显示窗口 / 立即锁定 / 退出
+            let show = MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)?;
+            let lock = MenuItem::with_id(app, "lock", "立即锁定", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &lock, &quit])?;
+            let mut tray = TrayIconBuilder::with_id("dtj-tray")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .tooltip("dtj —— 加密笔记保管库")
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "show" => show_main_window(app),
+                    "lock" => {
+                        lock_now(&app.state::<AppState>());
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: tauri::tray::MouseButton::Left,
+                        button_state: tauri::tray::MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray = tray.icon(icon);
+            }
+            tray.build(app)?;
+
+            // 空闲看门狗
             let handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(15));
@@ -382,6 +423,14 @@ fn main() {
             });
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // 关闭窗口 = 隐藏到托盘，并在隐藏前锁定（检查点 + 清密钥）
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                lock_now(&window.app_handle().state::<AppState>());
+                let _ = window.hide();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             open_vault,
             open_vault_recovery,
@@ -403,6 +452,14 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("dtj-app 运行失败");
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
 }
 
 #[cfg(test)]

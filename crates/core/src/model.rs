@@ -48,6 +48,7 @@ pub struct ReplayStats {
     pub items: i64,
     pub revisions: i64,
     pub notes_replayed: i64,
+    pub backward_rescued: i64,
     pub versions_built: i64,
     pub partial_notes: i64,
     pub last_matches_current: i64,

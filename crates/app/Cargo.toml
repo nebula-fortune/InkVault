@@ -11,7 +11,7 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 dtj-core = { path = "../core" }
 pulldown-cmark = "0.13"
 serde = { version = "1", features = ["derive"] }

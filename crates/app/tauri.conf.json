@@ -22,7 +22,16 @@
     ]
   },
   "bundle": {
-    "icon": ["icons/icon.png"],
-    "active": false
+    "shortDescription": "本地加密笔记保管库：SQLCipher 整库加密 · 版本管理 · Joplin 导入",
+    "longDescription": "dtj 是一个本地优先的加密笔记保管库。整库 SQLCipher 加密，主密码经 Argon2id 派生，支持 12 词 BIP39 恢复密钥；内置版本管理（保存即版本、彩色 diff、一键恢复）、jieba 中文全文搜索、Joplin 数据导入（含修订历史回放）、系统托盘与空闲自动锁定。",
+    "icon": [
+      "icons/32x32.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/256x256.png",
+      "icons/512x512.png"
+    ],
+    "active": true,
+    "targets": ["deb"]
   }
 }

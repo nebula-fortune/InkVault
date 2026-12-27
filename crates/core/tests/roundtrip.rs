@@ -64,8 +64,14 @@ fn setup_joplin(dir: &TempDir) -> (PathBuf, PathBuf) {
     conn.execute("INSERT INTO revisions(id, item_id, item_type, body_diff, item_updated_time) VALUES ('r1', 'n1', 1, ?1, 1000)", [&p1]).unwrap();
     conn.execute("INSERT INTO revisions(id, item_id, item_type, body_diff, item_updated_time) VALUES ('r2', 'n1', 1, ?1, 2000)", [&p2]).unwrap();
     conn.execute("INSERT INTO revisions(id, item_id, item_type, body_diff, item_updated_time) VALUES ('r3', 'n1', 1, ?1, 3000)", [&p3]).unwrap();
-    // n2 用旧式 @@ 补丁：回放应标记为 partial，保留原始暂存
+    // n5 用旧式 @@ 补丁：回放应标记为 partial，保留原始暂存
     conn.execute("INSERT INTO revisions(id, item_id, item_type, body_diff, item_updated_time) VALUES ('r4', ?, 1, '@@ -0,0 +1,1 @@\n+x', 4000)", [NOTE2_ID]).unwrap();
+    // n5：正向断链（start1 失效）但反向（start2 + 内容）可救回——模拟 Joplin 真实数据怪癖
+    conn.execute("INSERT INTO notes(id, parent_id, title, body) VALUES ('n5', 'f1', '救回笔记', 'aaaaBBBB')", []).unwrap();
+    let q1 = serde_json::json!([{ "diffs": [[1, "aaaa"]], "start1": 0, "start2": 0 }]).to_string();
+    let q2 = serde_json::json!([{ "diffs": [[0, "aaaa"], [1, "BBBB"]], "start1": 10, "start2": 0 }]).to_string();
+    conn.execute("INSERT INTO revisions(id, item_id, item_type, body_diff, item_updated_time) VALUES ('r5', 'n5', 1, ?1, 5000)", [&q1]).unwrap();
+    conn.execute("INSERT INTO revisions(id, item_id, item_type, body_diff, item_updated_time) VALUES ('r6', 'n5', 1, ?1, 6000)", [&q2]).unwrap();
 
     (db, res_dir)
 }
@@ -78,12 +84,12 @@ fn full_roundtrip() {
     // dry-run 统计
     let st = import::dry_run(&db, Some(&res_dir)).unwrap();
     assert_eq!(st.folders, 2);
-    assert_eq!(st.notes, 4);
+    assert_eq!(st.notes, 5);
     assert_eq!(st.notes_trashed, 1);
     assert_eq!(st.conflicts, 1);
     assert_eq!(st.resources, 1);
     assert_eq!(st.resources_on_disk, 1);
-    assert_eq!(st.revisions, 4);
+    assert_eq!(st.revisions, 6);
     assert_eq!(st.resource_links, 1);
     assert_eq!(st.note_links, 1);
 
@@ -94,17 +100,17 @@ fn full_roundtrip() {
     assert_eq!(phrase.split_whitespace().count(), 12);
     let opts = ImportOptions { resources_dir: Some(res_dir.clone()), import_trashed: false };
     let rep = import::import(&v, &db, &opts).unwrap();
-    assert_eq!(rep.notes, 3);
+    assert_eq!(rep.notes, 4);
     assert_eq!(rep.notes_trashed_skipped, 1);
     assert_eq!(rep.folders, 2);
     assert_eq!(rep.resources, 1);
     assert!(rep.resources_missing.is_empty());
     assert_eq!(rep.resource_links, 1);
     assert_eq!(rep.note_links, 1);
-    assert_eq!(rep.revisions, 4);
-    assert_eq!(rep.history_notes, 1);
-    assert_eq!(rep.history_partial, 1);
-    assert_eq!(rep.history_versions, 3);
+    assert_eq!(rep.revisions, 6);
+    assert_eq!(rep.history_notes, 2); // n1 正向完整 + n5 反向救回
+    assert_eq!(rep.history_partial, 1); // n2 旧式补丁
+    assert_eq!(rep.history_versions, 4); // n1 三版 + n5 一版
     assert_eq!(rep.history_skipped, 0);
     drop(v);
 
@@ -148,6 +154,15 @@ fn full_roundtrip() {
     assert_eq!(n2_list.len(), 1);
     assert_eq!(n2_list[0].trigger_kind, "import");
 
+    // n5 反向救回：历史版本 = "aaaa"，当前正文 "aaaaBBBB" 由 import 快照补位
+    let n5_id: String = v
+        .conn()
+        .query_row("SELECT id FROM notes WHERE path = '工作/救回笔记.md'", [], |r| r.get(0))
+        .unwrap();
+    let n5_list = versioning::list_versions(&v, &n5_id).unwrap();
+    assert_eq!(n5_list.len(), 2);
+    assert_eq!(versioning::version_body(&v, &n5_id, 1).unwrap(), "aaaa");
+
     // 手动快照 + 直接改坏 + 恢复
     let seq2 = versioning::snapshot(&v, &n1_id, "manual", "检查点").unwrap();
     assert_eq!(seq2, 4);
@@ -166,7 +181,7 @@ fn full_roundtrip() {
     let out = dir.path().join("exported");
     let eopts = ExportOptions { force: false, write_attachments: true };
     let erep = dtj_core::export::export(&v, &out, &eopts).unwrap();
-    assert_eq!(erep.notes, 3);
+    assert_eq!(erep.notes, 4);
     assert_eq!(erep.attachments, 1);
     let exported = fs::read_to_string(out.join("工作/项目A/会议记录.md")).unwrap();
     assert!(exported.contains("](attachments/"));
@@ -182,7 +197,7 @@ fn full_roundtrip() {
     ));
     let v2 = Vault::open(&vault_path, "new password 123").unwrap();
     let cnt: i64 = v2.conn().query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).unwrap();
-    assert_eq!(cnt, 3);
+    assert_eq!(cnt, 4); // n1 + n2 + n3(冲突副本) + n5，n4 在回收站源库被跳过
 }
 
 #[test]

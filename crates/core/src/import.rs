@@ -130,22 +130,35 @@ struct RevRow {
     created_time: i64,
 }
 
-/// 回放一条修订链：先按 parent_id 链排序（同毫秒修订的可靠顺序），失败则回退时间排序；
-/// 从空串开始应用所有 body_diff。返回 (重建出的版本, 完整回放时的链末状态)。
-fn replay_chain(revs: Vec<RevRow>) -> (Vec<(Vec<u16>, i64)>, Option<Vec<u16>>) {
+struct ChainResult {
+    /// 重建出的历史状态（按链序）：(正文 UTF-16, 该状态的修订时间)
+    versions: Vec<(Vec<u16>, i64)>,
+    /// 版本之间无空洞（正向 + 反向拼接覆盖了全部修订状态）
+    complete: bool,
+    /// 反向回放参与了重建（即正向断链后被当前正文救回）
+    used_backward: bool,
+}
+
+/// 回放一条修订链：
+/// 1) 正向：从空串按链序精确应用每个 diff；
+/// 2) 正向断链时，以当前正文为链末真值反向回放补丁链，把断点之后的状态救回来；
+/// 3) 两段状态并集拼接，中间有空洞则 complete=false（对应状态保持未知，不做猜测）。
+fn replay_chain(revs: Vec<RevRow>, current_body: &str) -> ChainResult {
+    let n = revs.len();
+    // 链序优先（同毫秒修订只有链序可靠），无法成链时回退时间排序
     let mut revs = revs;
     revs.sort_by_key(|r| (r.item_updated_time, r.created_time));
-    let ordered = joplin_diff::order_by_parent_chain(
+    let revs = joplin_diff::order_by_parent_chain(
         revs.iter().map(|r| (r.id.clone(), r.parent_id.clone(), r.clone())).collect(),
     )
     .unwrap_or(revs);
+    // ---- 正向 ----
+    let mut forward: Vec<Option<Vec<u16>>> = vec![None; n];
     let mut text: Vec<u16> = Vec::new();
-    let mut built: Vec<(Vec<u16>, i64)> = Vec::new();
     let mut chain_ok = true;
-    for r in &ordered {
+    for (i, r) in revs.iter().enumerate() {
         match joplin_diff::apply_body_patch(&mut text, &r.body_diff) {
-            Ok(true) => built.push((text.clone(), r.item_updated_time)),
-            Ok(false) => {}
+            Ok(_) => forward[i] = Some(text.clone()),
             Err(_) => {
                 chain_ok = false;
                 break;
@@ -153,10 +166,46 @@ fn replay_chain(revs: Vec<RevRow>) -> (Vec<(Vec<u16>, i64)>, Option<Vec<u16>>) {
         }
     }
     if chain_ok {
-        (built, Some(text))
-    } else {
-        (built, None)
+        let versions = forward
+            .into_iter()
+            .zip(revs.iter().map(|r| r.item_updated_time))
+            .filter_map(|(t, iut)| t.map(|t| (t, iut)))
+            .collect();
+        return ChainResult { versions, complete: true, used_backward: false };
     }
+
+    // ---- 正向断链：反向回补 ----
+    let mut union: std::collections::BTreeMap<usize, Vec<u16>> = std::collections::BTreeMap::new();
+    for (i, t) in forward.into_iter().enumerate() {
+        if let Some(t) = t {
+            union.insert(i, t);
+        }
+    }
+    let mut cur: Vec<u16> = current_body.encode_utf16().collect();
+    for i in (0..n).rev() {
+        match joplin_diff::apply_body_patch_backward(&mut cur, &revs[i].body_diff) {
+            Ok(_) => {
+                if i > 0 {
+                    union.insert(i - 1, cur.clone());
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    // ---- 拼接 ----
+    let mut versions: Vec<(Vec<u16>, i64)> = Vec::new();
+    let mut complete = false;
+    if let (Some(&min), Some(&max)) = (union.keys().next(), union.keys().next_back()) {
+        let mut missing = 0usize;
+        for idx in min..=max {
+            match union.get(&idx) {
+                Some(t) => versions.push((t.clone(), revs[idx].item_updated_time)),
+                None => missing += 1,
+            }
+        }
+        complete = missing == 0;
+    }
+    ChainResult { versions, complete, used_backward: true }
 }
 
 fn build_folder_paths(folders: &HashMap<String, (String, String, i64)>) -> HashMap<String, Vec<String>> {
@@ -406,7 +455,9 @@ pub fn import(vault: &Vault, src_db: &Path, opts: &ImportOptions) -> Result<Impo
         }
     }
 
-    // 回放修订链为初始版本历史
+    // 回放修订链为初始版本历史（正向失败时以当前正文反向回补）
+    let bodies_by_item: HashMap<String, String> =
+        src_notes.iter().map(|n| (n.id.clone(), n.body.clone())).collect();
     let mut last_replayed: HashMap<String, String> = HashMap::new();
     for (item_id, rows) in revs_by_item {
         let new_id = match id_map.get(&item_id) {
@@ -416,9 +467,10 @@ pub fn import(vault: &Vault, src_db: &Path, opts: &ImportOptions) -> Result<Impo
                 continue;
             }
         };
-        let (built, final_state) = replay_chain(rows);
+        let current = bodies_by_item.get(&item_id).cloned().unwrap_or_default();
+        let result = replay_chain(rows, &current);
         let mut insert_ok = true;
-        for (t16, iut) in &built {
+        for (t16, iut) in &result.versions {
             let body = match String::from_utf16(t16) {
                 Ok(s) => s,
                 Err(_) => {
@@ -438,14 +490,15 @@ pub fn import(vault: &Vault, src_db: &Path, opts: &ImportOptions) -> Result<Impo
             )?;
             report.history_versions += 1;
         }
-        match (final_state, insert_ok) {
-            (Some(t16), true) => {
-                report.history_notes += 1;
-                if let Ok(s) = String::from_utf16(&t16) {
-                    last_replayed.insert(new_id, s);
-                }
-            }
-            _ => report.history_partial += 1,
+        let last_body = result.versions.last().and_then(|(t, _)| String::from_utf16(t).ok());
+        if result.complete && insert_ok {
+            report.history_notes += 1;
+        } else {
+            report.history_partial += 1;
+        }
+        // 链末版本与当前正文一致时，快照循环会跳过重复的 import 快照
+        if insert_ok && last_body.as_deref() == Some(current.as_str()) {
+            last_replayed.insert(new_id, current);
         }
     }
 
@@ -545,25 +598,54 @@ pub fn check_revisions(src_db: &Path) -> Result<ReplayStats, VaultError> {
     st.items = revs.len() as i64;
 
     for (item_id, rows) in revs {
-        let (built, final_state) = replay_chain(rows);
-        match final_state {
-            Some(t16) => {
-                let final_body = match String::from_utf16(&t16) {
-                    Ok(s) => s,
-                    Err(_) => {
-                        st.partial_notes += 1;
-                        continue;
-                    }
-                };
-                st.notes_replayed += 1;
-                st.versions_built += built.len() as i64;
-                st.total_reconstructed_bytes += final_body.encode_utf16().count() as i64;
-                if bodies.get(&item_id).map(|b| *b == final_body).unwrap_or(false) {
+        let current = bodies.get(&item_id).cloned().unwrap_or_default();
+        let result = replay_chain(rows, &current);
+        if !result.complete {
+            st.partial_notes += 1;
+            continue;
+        }
+        st.notes_replayed += 1;
+        if result.used_backward {
+            st.backward_rescued += 1;
+        }
+        st.versions_built += result.versions.len() as i64;
+        if let Some((t, _)) = result.versions.last() {
+            if let Ok(s) = String::from_utf16(t) {
+                st.total_reconstructed_bytes += s.encode_utf16().count() as i64;
+                if bodies.get(&item_id).map(|b| *b == s).unwrap_or(false) {
                     st.last_matches_current += 1;
                 }
             }
-            None => st.partial_notes += 1,
         }
     }
     Ok(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_chain_backward_rescue() {
+        let rows = vec![
+            RevRow {
+                id: "r5".into(),
+                parent_id: "".into(),
+                body_diff: r#"[{"diffs":[[1,"aaaa"]],"start1":0,"start2":0}]"#.into(),
+                item_updated_time: 5000,
+                created_time: 0,
+            },
+            RevRow {
+                id: "r6".into(),
+                parent_id: "".into(),
+                body_diff: r#"[{"diffs":[[0,"aaaa"],[1,"BBBB"]],"start1":10,"start2":0}]"#.into(),
+                item_updated_time: 6000,
+                created_time: 0,
+            },
+        ];
+        let r = replay_chain(rows, "aaaaBBBB");
+        eprintln!("DEBUG chain complete={} versions={} used_backward={}", r.complete, r.versions.len(), r.used_backward);
+        assert!(r.complete);
+        assert_eq!(r.versions.len(), 1);
+    }
 }

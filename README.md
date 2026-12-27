@@ -58,6 +58,11 @@ cargo run -p dtj-cli -- recovery-rotate notes.dtj   # 重新生成恢复密钥�
 cargo run -p dtj-app
 # 空闲自动锁定秒数（默认 600，0 = 关闭）；锁定时会先为未保存改动做检查点
 DTJ_IDLE_LOCK_SECS=300 cargo run -p dtj-app
+# 关闭窗口 = 隐藏到托盘（隐藏前自动锁定）；托盘菜单：显示窗口 / 立即锁定 / 退出
+
+# 打包（产出 deb 安装包，需要 tauri-cli：cargo install tauri-cli --locked）
+cargo tauri build --bundles deb
+# 产物：target/release/bundle/deb/dtj_0.1.0_amd64.deb
 ```
 
 ## 设计要点
@@ -68,7 +73,7 @@ DTJ_IDLE_LOCK_SECS=300 cargo run -p dtj-app
 - **草稿与里程碑**：编辑中每 20 秒自动保存（更新正文与索引，不产生版本）；显式保存、锁定检查点才是版本里程碑。
 - **回收站**：删除是软删除（路径移入 `.__trash/` 前缀），搜索/检查点/导出自动排除；恢复时若原路径被占则自动改名「(已恢复)」。schema 自动迁移（v1→v2，打开旧库时生效）。
 - **版本对比**：CLI `diff` 命令 / GUI 历史面板（版本列表 → 彩色 unified diff → 一键恢复，恢复不丢历史无需确认）。
-- **Joplin 修订回放**：diff-match-patch JSON 补丁按 `parent_id` 链从空串精确重建（位置按 UTF-16 码元，与 JS 实现一致）。补丁与重建文本不一致时**停下并标记该笔记为部分回放**，保留已重建部分 + 原始 diff + 当前正文快照——刻意不做模糊匹配（模糊重建可能悄悄产生错误内容）。原始 diff 全部存于 `joplin_revisions_raw`，未来可改进。
+- **Joplin 修订回放**：diff-match-patch JSON 补丁按 `parent_id` 链精确重建（位置按 UTF-16 码元，与 JS 实现一致）。正向断链时以当前正文为链末真值**反向回放**补丁链，两段状态并集拼接（每步严格校验，绝不猜测）；仍无法对齐的笔记标记 partial 并保留原始 diff。真实库实测：22/23 笔记完整（69 个历史版本，3 条靠反向救回）。
 - **搜索**：jieba 预分词 + FTS5，索引在加密库内；`PRAGMA temp_store = MEMORY` 避免明文临时文件。
 - **导出**：只导出当前版本为明文文件夹；Joplin 笔记链接改写为 Obsidian 双链，附件引用改写为相对路径。
 
@@ -79,7 +84,8 @@ DTJ_IDLE_LOCK_SECS=300 cargo run -p dtj-app
 - [x] GUI 预览：附件图片（data URI）、笔记内链接跳转
 - [x] 历史面板：版本列表、彩色 diff 对比、一键恢复；草稿自动保存（20s）
 - [x] 回收站：软删除/恢复/撞名自动改名，schema v1→v2 自动迁移
-- [x] Joplin 修订 diff 回放为初始历史（精确回放；模糊回放待做）
+- [x] 托盘：关闭即隐藏（隐藏前自动锁定），菜单 显示/锁定/退出
+- [x] Joplin 修订 diff 回放：正向 + **反向回补**（22/23 完整，1 条 partial 保留原始 diff）
 - [x] GUI 最小版（Tauri 2）：解锁/恢复解锁、三栏布局、Markdown 阅读、搜索、空闲自动锁定（看门狗线程）
-- [ ] GUI 补全：托盘、打包分发
+- [x] 打包：deb 安装包（tauri-cli，含 Description/图标/.desktop）
 - [ ] 同步（最后再做）

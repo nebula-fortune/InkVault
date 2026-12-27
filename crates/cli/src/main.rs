@@ -263,7 +263,6 @@ fn print_mnemonic(phrase: &str, path: &PathBuf) -> Result<()> {
 }
 
 fn edit_in_editor(initial: &str) -> Result<Option<String>> {
-    use std::io::Write as _;
     let file = std::env::temp_dir().join(format!(
         "dtj-edit-{}-{}.md",
         std::process::id(),
@@ -419,7 +418,8 @@ fn run() -> Result<()> {
                 "完整回放: {} 条笔记，重建版本 {} 条，链末与当前正文一致 {} 条",
                 st.notes_replayed, st.versions_built, st.last_matches_current
             );
-            println!("部分回放: {} 条（旧式 @@ 补丁或链不完整）", st.partial_notes);
+            println!("反向回放救回: {} 条（正向断链、靠当前正文反向重建）", st.backward_rescued);
+            println!("部分回放: {} 条（旧式 @@ 补丁或正反向都无法对齐）", st.partial_notes);
             println!("重建正文总量: {}", human_size(st.total_reconstructed_bytes));
         }
         Cmd::ShowVersion { path, note, seq } => {
