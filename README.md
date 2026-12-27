@@ -20,6 +20,24 @@ Copyright (C) 2026 DTCloud
 > dtj 可以读取/导入 Joplin 的数据格式以便用户迁移，本项目与 Joplin（JOPLIN SAS）
 > 无隶属关系；Joplin® 是 JOPLIN SAS 的注册商标。
 
+# Windows 构建
+
+自动更新在 Windows 上完整支持（NSIS 静默安装模式），但 **Windows 安装包必须在 Windows 环境构建**（MSVC 工具链无法在 Linux 原生运行）。三条路：
+
+1. **GitHub Actions CI（推荐，已配置）**：仓库带 [release-windows.yml](.github/workflows/release-windows.yml)——把仓库镜像到 GitHub、在网页设置三个 Secrets（`TAURI_SIGNING_PRIVATE_KEY` = 签名私钥全文、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` = 空串、`GITEE_TOKEN` = Gitee 令牌），Actions 页面手动运行即可：自动测试 → 构建 NSIS → 签名 → 附件回传 Gitee 发行版。
+2. **Windows 机器**：装 [Rust](https://rustup.rs) + Windows 10/11（自带 WebView2），克隆仓库后：
+   ```powershell
+   $env:TAURI_SIGNING_PRIVATE_KEY_PATH = "$env:USERPROFILE\.config\inkvault-signing\inkvault.key"
+   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+   cargo build --release          # CLI: target/release/inkvault.exe
+   cargo tauri build --bundles nsis   # 安装器: target/release/bundle/nsis/
+   ```
+   把 `InkVault_<版本>_x64-setup.exe` 与 `.exe.sig` 放进 `target/release/bundle/nsis/` 后跑发版脚本，会自动加入端点清单。
+2. **Docker 交叉编译**（Linux 上）：`docker pull ghcr.io/tauri-apps/crosscompile-windows` 后按 [官方文档](https://v2.tauri.app/develop/windows/) 构建；镜像较大，需预留 ~10GB 磁盘。
+3. **CI**（如 GitHub Actions 镜像仓库，公开仓库免费 Windows runner）：设置一次永久自动化。
+
+注意：签名私钥（`inkvault.key`）在 Windows 机器上使用时同样不要提交进仓库。
+
 # 构建
 
 ```sh

@@ -32,11 +32,18 @@ echo "== 2) 构建 + 打包（签名自动进行） =="
 export TAURI_SIGNING_PRIVATE_KEY_PATH="$KEY"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
 cargo build --release
-cargo tauri build --bundles deb,appimage
+cargo tauri build --bundles deb
 
 DEB=$(ls target/release/bundle/deb/*_${VER}_amd64.deb | head -1)
-APPIMAGE=$(ls target/release/bundle/appimage/*_${VER}_amd64.AppImage | head -1)
-echo "产物: $DEB / $APPIMAGE"
+APPIMAGE=""
+echo "-- AppImage（可选，需要联网下载 linuxdeploy；失败不阻断发版） --"
+if cargo tauri build --bundles appimage; then
+  APPIMAGE=$(ls target/release/bundle/appimage/*_${VER}_amd64.AppImage | head -1)
+  echo "AppImage: $APPIMAGE"
+else
+  echo "⚠ AppImage 打包失败，跳过（本次发行版仅 deb；自动更新对 deb 安装完全可用）"
+fi
+echo "产物: $DEB / ${APPIMAGE:-（无 AppImage）}"
 
 echo "== 3) 创建 Gitee 发行版（tag $TAG） =="
 python3 - "$VER" "$REPO_API" "$TOKEN" << 'PYEOF'
@@ -69,29 +76,54 @@ upload() { # $1=文件 $2=内容类型
 }
 upload "$DEB" application/vnd.debian.binary-package
 upload "$DEB.sig" text/plain
-upload "$APPIMAGE" application/vnd.appimage
-upload "$APPIMAGE.sig" text/plain
+if [ -n "$APPIMAGE" ]; then
+  upload "$APPIMAGE" application/vnd.appimage
+  upload "$APPIMAGE.sig" text/plain
+fi
+
+# Windows 产物（可选）：若 target/release/bundle/nsis/ 下有 NSIS 安装器则一并上传
+NSIS=$(ls target/release/bundle/nsis/*_${VER}_x64-setup.exe 2>/dev/null | head -1 || true)
+if [ -n "$NSIS" ]; then
+  upload "$NSIS" application/vnd.microsoft.portable-executable
+  upload "$NSIS.sig" text/plain
+else
+  echo "（无 Windows NSIS 产物，跳过——Windows 构建见 README）"
+fi
 
 echo "== 5) 更新端点清单 updates/latest.json =="
 SIG_DEB=$(cat "$DEB.sig")
-SIG_APP=$(cat "$APPIMAGE.sig")
+SIG_APP=$(if [ -n "$APPIMAGE" ]; then cat "$APPIMAGE.sig"; fi)
 PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 python3 - "$VER" "$SIG_DEB" "$SIG_APP" "$PUB_DATE" << 'PYEOF'
-import json, sys
+import json, sys, os
 ver, sig_deb, sig_app, date = sys.argv[1:]
+base = f"https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v{ver}"
 m = {
     "version": ver,
     "notes": f"墨匣 InkVault v{ver}",
     "pub_date": date,
     "platforms": {
-        "linux-x86_64": {
-            "url": f"https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v{ver}/InkVault_{ver}_amd64.deb",
+        # 更新器按安装形态先找 linux-x86_64-<installer>，找不到再退回 linux-x86_64
+        "linux-x86_64-deb": {
+            "url": f"{base}/InkVault_{ver}_amd64.deb",
             "signature": sig_deb,
-        }
+        },
+        **({"linux-x86_64-appimage": {
+            "url": f"{base}/InkVault_{ver}_amd64.AppImage",
+            "signature": sig_app,
+        }} if sig_app else {}),
     },
 }
+# Windows NSIS 产物存在时（CI/Windows 机器构建后放入 target/release/bundle/nsis/）加条目
+nsis = f"target/release/bundle/nsis/InkVault_{ver}_x64-setup.exe"
+nsis_sig = f"target/release/bundle/nsis/InkVault_{ver}_x64-setup.exe.sig"
+if os.path.exists(nsis) and os.path.exists(nsis_sig):
+    m["platforms"]["windows-x86_64"] = {
+        "url": f"{base}/InkVault_{ver}_x64-setup.exe",
+        "signature": open(nsis_sig, encoding="utf-8").read(),
+    }
 open("updates/latest.json", "w", encoding="utf-8").write(json.dumps(m, ensure_ascii=False, indent=2))
-# AppImage 的签名留给下一版脚本增强：platforms 里可加 appimage 专用条目
+print("端点清单平台:", ", ".join(m["platforms"].keys()))
 PYEOF
 
 echo "== 6) 提交并推送端点清单 =="

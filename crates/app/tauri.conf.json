@@ -41,7 +41,10 @@
       "endpoints": [
         "https://gitee.com/zhongyifeng-git-reporter/dt_joplin/raw/main/updates/latest.json"
       ],
-      "dangerousInsecureTransportProtocol": true
+      "dangerousInsecureTransportProtocol": true,
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

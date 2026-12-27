@@ -1,0 +1,142 @@
+name: release (Windows + Linux AppImage)
+
+# 手动触发：构建 Windows NSIS 安装器 + CLI exe，签名后附件回传 Gitee 发行版。
+# 需要仓库 Secrets：
+#   TAURI_SIGNING_PRIVATE_KEY      —— 签名私钥文件全文（~/.config/inkvault-signing/inkvault.key）
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD —— 私钥密码（我们生成的密钥无密码，填空字符串）
+#   GITEE_TOKEN                    —— Gitee 私人令牌（仓库主人账号，projects 权限）
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install tauri-cli (prebuilt)
+        uses: taiki-e/install-action@tauri-cli
+
+      - name: Read version from tauri.conf.json
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content crates/app/tauri.conf.json -Raw | ConvertFrom-Json).version
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Run tests
+        run: cargo test
+
+      - name: Build CLI
+        run: cargo build --release -p dtj-cli
+
+      - name: Build NSIS installer (signed)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: cargo tauri build --bundles nsis
+
+      - name: Collect artifacts
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item "target/release/inkvault.exe" "dist/InkVault_${v}_x64-cli.exe"
+          Copy-Item "target/release/bundle/nsis/InkVault_${v}_x64-setup.exe" "dist/"
+          Copy-Item "target/release/bundle/nsis/InkVault_${v}_x64-setup.exe.sig" "dist/"
+
+      - name: Find or create Gitee release
+        id: gitee
+        shell: pwsh
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $tag = "v$v"
+          $headers = @{ Authorization = "Bearer $env:GITEE_TOKEN" }
+          $api = "https://gitee.com/api/v5/repos/zhongyifeng-git-reporter/dt_joplin"
+          try {
+            $r = Invoke-RestMethod -Headers $headers -Uri "$api/releases/tags/$tag" -Method Get
+            $releaseId = $r.id
+            Write-Output "找到已有发行版 id=$releaseId"
+          } catch {
+            $body = @{
+              tag_name = $tag
+              target_commitish = "main"
+              name = "InkVault v$v"
+              body = "墨匣 InkVault v$v"
+              prerelease = $false
+            } | ConvertTo-Json
+            $r = Invoke-RestMethod -Headers $headers -Uri "$api/releases" -Method Post `
+              -ContentType "application/json" -Body $body
+            $releaseId = $r.id
+            Write-Output "新建发行版 id=$releaseId"
+          }
+          "release_id=$releaseId" >> $env:GITHUB_OUTPUT
+
+      - name: Upload artifacts to Gitee release
+        shell: pwsh
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          $releaseId = "${{ steps.gitee.outputs.release_id }}"
+          $headers = @{ Authorization = "Bearer $env:GITEE_TOKEN" }
+          $api = "https://gitee.com/api/v5/repos/zhongyifeng-git-reporter/dt_joplin/releases/$releaseId/attach_files"
+          Get-ChildItem dist | ForEach-Object {
+            Write-Output "上传 $($_.Name)"
+            curl.exe -sS -m 600 -X POST -H "Authorization: Bearer $env:GITEE_TOKEN" `
+              -F "file=@$($_.FullName)" $api
+            Write-Output ""
+          }
+
+      - name: Upload workflow artifacts (备份)
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: dist/
+
+  build-linux-appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install tauri-cli (prebuilt)
+        uses: taiki-e/install-action@tauri-cli
+      - name: Read version from tauri.conf.json
+        id: ver
+        run: |
+          v=$(python3 -c "import json; print(json.load(open('crates/app/tauri.conf.json'))['version'])")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Build AppImage (signed)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: cargo tauri build --bundles appimage
+      - name: Attach AppImage to Gitee release
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          tag="v$v"
+          api="https://gitee.com/api/v5/repos/zhongyifeng-git-reporter/dt_joplin"
+          auth="Authorization: Bearer $GITEE_TOKEN"
+          if rel_id=$(curl -sS -H "$auth" "$api/releases/tags/$tag" | python3 -c "import sys,json;print(json.load(sys.stdin).get('id',''))" 2>/dev/null) && [ -n "$rel_id" ]; then
+            echo "已有发行版 id=$rel_id"
+          else
+            rel_id=$(curl -sS -X POST -H "$auth" -H "Content-Type: application/json" \
+              -d "{\"tag_name\":\"$tag\",\"target_commitish\":\"main\",\"name\":\"InkVault v$v\",\"body\":\"墨匣 InkVault v$v\",\"prerelease\":false}" \
+              "$api/releases" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
+            echo "新建发行版 id=$rel_id"
+          fi
+          for f in target/release/bundle/appimage/*.AppImage target/release/bundle/appimage/*.AppImage.sig; do
+            echo "上传 $(basename "$f")"
+            curl -sS -m 600 -X POST -H "$auth" -F "file=@$f" \
+              "$api/releases/$rel_id/attach_files" | head -c 200; echo
+          done
