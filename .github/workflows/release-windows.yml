@@ -62,11 +62,13 @@ jobs:
           $tag = "v$v"
           $headers = @{ Authorization = "Bearer $env:GITEE_TOKEN" }
           $api = "https://gitee.com/api/v5/repos/zhongyifeng-git-reporter/dt_joplin"
-          try {
-            $r = Invoke-RestMethod -Headers $headers -Uri "$api/releases/tags/$tag" -Method Get
+          # 注意：Gitee 对不存在的 tag 返回 HTTP 200 + 正文 null（不是 404），不能只靠异常分支
+          $r = $null
+          try { $r = Invoke-RestMethod -Headers $headers -Uri "$api/releases/tags/$tag" -Method Get } catch {}
+          if ($null -ne $r -and $r.id) {
             $releaseId = $r.id
             Write-Output "找到已有发行版 id=$releaseId"
-          } catch {
+          } else {
             $body = @{
               tag_name = $tag
               target_commitish = "main"
@@ -79,7 +81,14 @@ jobs:
             $releaseId = $r.id
             Write-Output "新建发行版 id=$releaseId"
           }
+          if (-not $releaseId) { Write-Output "::error::没拿到 Gitee 发行版 id"; exit 1 }
           "release_id=$releaseId" >> $env:GITHUB_OUTPUT
+
+      - name: Upload workflow artifacts (备份)
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: dist/
 
       - name: Upload artifacts to Gitee release
         shell: pwsh
@@ -99,12 +108,6 @@ jobs:
             }
             Write-Output "  ✓ $($resp | Select-String -Pattern 'browser_download_url' -Raw)"
           }
-
-      - name: Upload workflow artifacts (备份)
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-dist
-          path: dist/
 
   build-linux-appimage:
     runs-on: ubuntu-latest

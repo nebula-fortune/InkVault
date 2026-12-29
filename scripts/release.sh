@@ -74,8 +74,16 @@ def call(method, url, data=None):
     req = urllib.request.Request(url, data=data, method=method, headers=auth)
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.loads(r.read())
+# 注意：Gitee 对不存在的 tag 返回 HTTP 200 + 正文 null（不是 404），所以要看 id 而不是等异常
+d = None
 try:
     d = call("GET", f"{api}/releases/tags/v{ver}")
+except urllib.error.HTTPError as e:
+    if e.code != 404:
+        raise
+if not (isinstance(d, dict) and d.get("id")):
+    d = None
+if d:
     print("发行版已存在（多半是 CI 先建的），复用 id:", d["id"])
     # CI 建的发行版说明很简短，换成完整的
     try:
@@ -84,9 +92,7 @@ try:
         print("  发行版说明已更新")
     except urllib.error.HTTPError as e:
         print("  ⚠ 发行版说明更新失败（不影响发布）:", e.code)
-except urllib.error.HTTPError as e:
-    if e.code != 404:
-        raise
+if not d:
     d = call("POST", f"{api}/releases",
              json.dumps({"tag_name": f"v{ver}", "target_commitish": "main",
                          "name": f"InkVault v{ver}", "body": body, "prerelease": False}).encode())
