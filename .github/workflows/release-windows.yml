@@ -108,6 +108,8 @@ jobs:
 
   build-linux-appimage:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -133,30 +135,17 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: cargo tauri build --bundles appimage
-      - name: Attach AppImage to Gitee release
+      - name: Attach AppImage to GitHub Release
+        # AppImage 约 110MB，超过 Gitee 单个附件 100MB 上限，所以放 GitHub Releases；
+        # 本地发版脚本若也构建了 AppImage，会用同一名字的文件覆盖这里（签名以本地为准）
         env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           v="${{ steps.ver.outputs.version }}"
           tag="v$v"
-          api="https://gitee.com/api/v5/repos/zhongyifeng-git-reporter/dt_joplin"
-          auth="Authorization: Bearer $GITEE_TOKEN"
-          if rel_id=$(curl -sS -H "$auth" "$api/releases/tags/$tag" | python3 -c "import sys,json;print(json.load(sys.stdin).get('id',''))" 2>/dev/null) && [ -n "$rel_id" ]; then
-            echo "已有发行版 id=$rel_id"
-          else
-            rel_id=$(curl -sS -X POST -H "$auth" -H "Content-Type: application/json" \
-              -d "{\"tag_name\":\"$tag\",\"target_commitish\":\"main\",\"name\":\"InkVault v$v\",\"body\":\"墨匣 InkVault v$v\",\"prerelease\":false}" \
-              "$api/releases" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
-            echo "新建发行版 id=$rel_id"
-          fi
+          gh release create "$tag" --title "InkVault v$v" --notes "墨匣 InkVault v$v：AppImage（Linux 便携版）。deb / Windows 安装器见 Gitee 发行版。" --target "$GITHUB_SHA" 2>/dev/null || echo "发行版已存在，复用"
           for f in target/release/bundle/appimage/InkVault_*_amd64.AppImage target/release/bundle/appimage/InkVault_*_amd64.AppImage.sig; do
             [ -e "$f" ] || continue
             echo "上传 $(basename "$f")"
-            resp=$(curl -sS -m 600 -X POST -H "$auth" -F "file=@$f" \
-              "$api/releases/$rel_id/attach_files")
-            if ! echo "$resp" | grep -q browser_download_url; then
-              echo "::error::上传失败: $resp"
-              exit 1
-            fi
-            echo "  ✓ 上传成功"
+            gh release upload "$tag" "$f" --clobber
           done

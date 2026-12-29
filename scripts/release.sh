@@ -4,10 +4,14 @@
 #
 # 前置条件:
 #   1. Gitee 私人令牌: ~/.config/gitee-token（仓库主人账号，projects 权限）
-#   2. 签名私钥: ~/.config/inkvault-signing/inkvault.key（无密码）
-#   3. 工作区干净、main 已同步
+#   2. GitHub 令牌: ~/.config/github-token（AppImage 放 GitHub Releases，需要 contents 读写）
+#   3. 签名私钥: ~/.config/inkvault-signing/inkvault.key（无密码）
+#   4. 工作区干净、main 已同步
 # 流程: 测试 → 构建(release) → tauri 打包(deb+appimage, 自动签名)
-#       → 创建 Gitee 发行版 → 上传产物 → 更新仓库端点清单 → 推送
+#       → 创建 Gitee 发行版 → 上传 deb/签名到 Gitee、AppImage 到 GitHub Releases
+#       → 更新仓库端点清单 → 推送
+# Windows 安装器不在这里构建：先把 main 推到 github 并手动触发 GitHub Actions
+# （它会把 NSIS 安装器附到同名 Gitee 发行版），跑完再跑本脚本，端点才会含 windows 条目。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,6 +20,9 @@ TAG="v$VER"
 REPO_API="https://gitee.com/api/v5/repos/zhongyifeng-git-reporter/dt_joplin"
 KEY="$HOME/.config/inkvault-signing/inkvault.key"
 TOKEN_FILE="$HOME/.config/gitee-token"
+GH_TOKEN_FILE="$HOME/.config/github-token"
+GH_REPO_API="https://api.github.com/repos/nebula-fortune/InkVault"
+GH_UPLOAD_API="https://uploads.github.com/repos/nebula-fortune/InkVault"
 
 [ -f "$KEY" ] || { echo "缺少签名私钥: $KEY"; exit 1; }
 [ -f "$TOKEN_FILE" ] || { echo "缺少 Gitee 令牌: $TOKEN_FILE"; exit 1; }
@@ -86,9 +93,44 @@ upload() { # $1=文件 $2=内容类型
 }
 upload "$DEB" application/vnd.debian.binary-package
 upload "$DEB.sig" text/plain
+
+# AppImage（约 110MB）超过 Gitee 附件上限，放 GitHub Releases；同名文件先删再传，重跑不报错
 if [ -n "$APPIMAGE" ]; then
-  upload "$APPIMAGE" application/vnd.appimage
-  upload "$APPIMAGE.sig" text/plain
+  if [ -f "$GH_TOKEN_FILE" ]; then
+    python3 - "$VER" "$GH_REPO_API" "$GH_UPLOAD_API" "$(cat "$GH_TOKEN_FILE")" "$APPIMAGE" "$APPIMAGE.sig" << 'PYEOF'
+import json, os, sys, urllib.error, urllib.request
+ver, api, upload_api, token, appimage, sig = sys.argv[1:]
+tag = f"v{ver}"
+H = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "inkvault-release"}
+def call(method, url, data=None, headers=None):
+    req = urllib.request.Request(url, data=data, method=method, headers={**H, **(headers or {})})
+    with urllib.request.urlopen(req, timeout=900) as r:
+        return json.loads(r.read() or b"null") if r.status != 204 else None
+try:
+    rel = call("GET", f"{api}/releases/tags/{tag}")
+    print("GitHub 发行版已存在，复用 id:", rel["id"])
+except urllib.error.HTTPError as e:
+    if e.code != 404:
+        raise
+    rel = call("POST", f"{api}/releases", json.dumps({
+        "tag_name": tag, "target_commitish": "main", "name": f"InkVault {tag}",
+        "body": f"墨匣 InkVault v{ver}：AppImage（Linux 便携版）。deb / Windows 安装器见 Gitee 发行版。"
+    }).encode(), {"Content-Type": "application/json"})
+    print("GitHub 发行版已创建 id:", rel["id"])
+existing = {a["name"]: a["id"] for a in rel.get("assets", [])}
+for path in (appimage, sig):
+    name = os.path.basename(path)
+    if name in existing:
+        call("DELETE", f"{api}/releases/assets/{existing[name]}")
+        print(f"  删除旧附件 {name}")
+    with open(path, "rb") as f:
+        a = call("POST", f"{upload_api}/releases/{rel['id']}/assets?name={name}", f.read(),
+                 {"Content-Type": "application/octet-stream"})
+    print(f"  ↑ {name} ({a['size'] // 1024 // 1024} MB) → {a['browser_download_url']}")
+PYEOF
+  else
+    echo "⚠ 没有 $GH_TOKEN_FILE：AppImage 没上传到 GitHub Releases，请手动上传，否则端点里的 AppImage 地址无效"
+  fi
 fi
 
 # Windows 产物（可选）：若 target/release/bundle/nsis/ 下有 NSIS 安装器则一并上传
@@ -110,6 +152,13 @@ ver, sig_deb, sig_app, date = sys.argv[1:]
 # deb / NSIS（小文件）→ Gitee；AppImage（110MB，超 Gitee 100MB 附件上限）→ GitHub Releases
 base_gitee = f"https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v{ver}"
 base_github = f"https://github.com/nebula-fortune/InkVault/releases/download/v{ver}"
+if not sig_app:
+    # 本地没构建 AppImage（或没构建成功）：用 GitHub Releases 上 CI 构建的那个的签名
+    try:
+        sig_app = urllib.request.urlopen(f"{base_github}/InkVault_{ver}_amd64.AppImage.sig", timeout=60).read().decode()
+        print("已从 GitHub Releases 下载 AppImage 签名用于端点清单")
+    except Exception as e:
+        print("AppImage 签名获取失败（端点将不含 appimage 条目）:", e)
 platforms = {
     # 更新器按安装形态先找 linux-x86_64-<installer>，找不到再退回 linux-x86_64
     "linux-x86_64-deb": {"url": f"{base_gitee}/InkVault_{ver}_amd64.deb", "signature": sig_deb},

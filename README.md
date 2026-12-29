@@ -4,11 +4,13 @@
 
 本地加密笔记保管库：SQLCipher 整库加密 · 启动密码 · 版本管理 · Joplin 导入。
 
-## 安装（v0.1.0，amd64）
+## 安装（v0.3.0，amd64）
 
-- 安装包：`sudo dpkg -i dtj_0.1.0_amd64.deb`（装完在应用菜单出现「dtj」，含 CLI 与 GUI）
-- 便携版：解压 `dtj-v0.1.0-x86_64-linux.tar.gz`，直接运行其中的 `inkvault`（命令行）或 `inkvault-gui`（图形界面）
-- 附件与 SHA256 见仓库的 Release 页面
+- Debian/Ubuntu：`sudo dpkg -i InkVault_0.3.0_amd64.deb`（Gitee Release 页面下载；装完在应用菜单出现「InkVault」）。deb 里只有图形界面，命令行 `inkvault` 用 `cargo build --release -p dtj-cli` 自行构建
+- 任意 Linux 发行版：AppImage（放在 [GitHub Releases](https://github.com/nebula-fortune/InkVault/releases)，因为超过了 Gitee 的附件大小上限）
+- Windows：`InkVault_0.3.0_x64-setup.exe`（Gitee Release 页面），另有命令行版 `InkVault_0.3.0_x64-cli.exe`
+- 图形界面自带自动更新（启动时静默检查，也可点「检查更新」）；命令行 `inkvault check-update` 查看有没有新版本
+- 首次使用：命令行 `inkvault init ~/notes.dtj` 建库并导入 Joplin；多台设备同步见下文
 
 # 开源协议
 
@@ -131,7 +133,7 @@ DTJ_IDLE_LOCK_SECS=300 cargo run -p dtj-app
 
 # 打包（产出 deb 安装包，需要 tauri-cli：cargo install tauri-cli --locked）
 cargo tauri build --bundles deb
-# 产物：target/release/bundle/deb/dtj_0.1.0_amd64.deb
+# 产物：target/release/bundle/deb/InkVault_0.3.0_amd64.deb
 ```
 
 ## 设计要点

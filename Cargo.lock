@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "dtj-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "dtj-core",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "dtj-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "dtj-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
