@@ -6,6 +6,10 @@ pub enum VaultError {
     AuthLocked { attempts: u32, wait_secs: u64 },
     #[error("不是有效的保管库（{0}）")]
     NotAVault(String),
+    #[error("主密钥不匹配：这不是本保管库的副本")]
+    ForeignBundle,
+    #[error("保管库已锁定")]
+    Locked,
     #[error("IO 错误: {0}")]
     Io(#[from] std::io::Error),
     #[error("数据库错误: {0}")]

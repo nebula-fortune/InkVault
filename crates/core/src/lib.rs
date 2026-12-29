@@ -20,6 +20,7 @@ pub mod recovery;
 pub mod schema;
 pub mod search;
 pub mod sync;
+pub mod sync_target;
 pub mod vault;
 pub mod versioning;
 

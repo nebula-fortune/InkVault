@@ -3,7 +3,7 @@ use rusqlite::{params, Connection};
 use crate::crypto;
 use crate::error::VaultError;
 
-pub const SCHEMA_VERSION: &str = "3";
+pub const SCHEMA_VERSION: &str = "4";
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -21,7 +21,19 @@ CREATE TABLE IF NOT EXISTS notes (
     updated_time INTEGER NOT NULL DEFAULT 0,
     imported_from TEXT NOT NULL DEFAULT '',
     trashed INTEGER NOT NULL DEFAULT 0,
-    joplin_base TEXT
+    joplin_base TEXT,
+    sync_base TEXT
+);
+CREATE TABLE IF NOT EXISTS sync_seen (
+    name TEXT PRIMARY KEY,
+    merged_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_pending (
+    note_id TEXT PRIMARY KEY,
+    merged_body TEXT NOT NULL,
+    ours_before TEXT NOT NULL,
+    base TEXT,
+    created_ms INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS resources_meta (
@@ -89,7 +101,7 @@ pub fn migrate(conn: &Connection) -> Result<(), VaultError> {
         .query_row("SELECT value FROM meta WHERE key = 'vault.format'", [], |r| r.get(0))
         .unwrap_or_else(|_| "1".to_string());
     let fmt: u32 = fmt.parse().unwrap_or(1);
-    if fmt >= 3 {
+    if fmt >= 4 {
         return Ok(());
     }
     // v1 → v2：notes 增加 trashed 列（软删除）
@@ -101,6 +113,16 @@ pub fn migrate(conn: &Connection) -> Result<(), VaultError> {
     if fmt < 3 {
         add_column(conn, "ALTER TABLE notes ADD COLUMN joplin_base TEXT;")?;
     }
+    // v3 → v4：notes 增加 sync_base 列（最后一次整合过的远端正文 = 设备间三路合并的基点，
+    // NULL = 从未整合过）；sync_seen 表记录已合并过的同步包；sync_pending 表记下合并出冲突
+    // 标记的正文（正文还是它 = 用户还没处理）
+    if fmt < 4 {
+        add_column(conn, "ALTER TABLE notes ADD COLUMN sync_base TEXT;")?;
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_seen (name TEXT PRIMARY KEY, merged_at INTEGER NOT NULL); \
+         CREATE TABLE IF NOT EXISTS sync_pending (note_id TEXT PRIMARY KEY, merged_body TEXT NOT NULL, ours_before TEXT NOT NULL, base TEXT, created_ms INTEGER NOT NULL);",
+    )?;
     conn.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES ('vault.format', ?1)",
         [SCHEMA_VERSION],
@@ -123,9 +145,9 @@ fn add_column(conn: &Connection, sql: &str) -> Result<(), VaultError> {
 mod tests {
     use super::*;
 
-    /// 模拟 v1 旧库：无 trashed/joplin_base 列、meta 格式=1，迁移后应补上两列并升到 v3
+    /// 模拟 v1 旧库：无 trashed/joplin_base/sync_base 列、meta 格式=1，迁移后应补上列并升到当前版本
     #[test]
-    fn migrate_v1_to_v3() {
+    fn migrate_v1_to_current() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             r#"
@@ -139,23 +161,20 @@ mod tests {
         migrate(&conn).unwrap();
         let cnt: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM notes WHERE trashed = 0 AND joplin_base IS NULL",
+                "SELECT COUNT(*) FROM notes WHERE trashed = 0 AND joplin_base IS NULL AND sync_base IS NULL",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
         assert_eq!(cnt, 1);
-        let fmt: String = conn
-            .query_row("SELECT value FROM meta WHERE key = 'vault.format'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(fmt, "3");
+        assert_current(&conn);
         // 幂等
         migrate(&conn).unwrap();
     }
 
-    /// v2 库（已有 trashed）只补 joplin_base
+    /// v2 库（已有 trashed）只补后面两列和 sync_seen 表
     #[test]
-    fn migrate_v2_to_v3() {
+    fn migrate_v2_to_current() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             r#"
@@ -170,9 +189,36 @@ mod tests {
         let trashed: i64 =
             conn.query_row("SELECT trashed FROM notes WHERE id = 'n1'", [], |r| r.get(0)).unwrap();
         assert_eq!(trashed, 1);
+        assert_current(&conn);
+    }
+
+    /// v3 库（已有 joplin_base）只补 sync_base 列和 sync_seen 表，原有数据不动
+    #[test]
+    fn migrate_v3_to_current() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE notes (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, title TEXT, trashed INTEGER NOT NULL DEFAULT 0, joplin_base TEXT);
+            INSERT INTO meta(key, value) VALUES ('vault.format', '3');
+            INSERT INTO notes(id, path, title, joplin_base) VALUES ('n1', 'x.md', 'v3 笔记', '基点');
+            "#,
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let (base, sync_base): (String, Option<String>) = conn
+            .query_row("SELECT joplin_base, sync_base FROM notes WHERE id = 'n1'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(base, "基点");
+        assert_eq!(sync_base, None);
+        assert_current(&conn);
+    }
+
+    fn assert_current(conn: &Connection) {
         let fmt: String = conn
             .query_row("SELECT value FROM meta WHERE key = 'vault.format'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(fmt, "3");
+        assert_eq!(fmt, SCHEMA_VERSION);
+        conn.execute("INSERT INTO sync_seen(name, merged_at) VALUES ('x', 1)", []).unwrap();
     }
 }

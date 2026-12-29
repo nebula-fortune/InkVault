@@ -915,6 +915,7 @@ dependencies = [
  "similar",
  "tempfile",
  "thiserror 2.0.24",
+ "ureq",
  "uuid",
  "zeroize",
  "zstd 0.13.6",

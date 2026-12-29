@@ -1,12 +1,70 @@
 use std::io::Cursor;
 
-use rusqlite::params;
+use rusqlite::{params, Connection};
 
 use crate::crypto;
 use crate::error::VaultError;
 use crate::model::{AttachmentRef, VersionInfo};
 use crate::search;
 use crate::vault::Vault;
+
+/// 保管库里一条已有的版本（正文已解压）
+pub(crate) struct StoredVersion {
+    pub created_time: i64,
+    pub trigger_kind: String,
+    pub name: String,
+    pub body: String,
+    pub attachments_json: String,
+}
+
+pub(crate) fn decode_body(blob: &[u8]) -> Result<String, VaultError> {
+    let raw = zstd::decode_all(Cursor::new(blob))?;
+    String::from_utf8(raw).map_err(|e| VaultError::Other(e.to_string()))
+}
+
+/// 某条笔记的全部版本（按版本号）
+pub(crate) fn all_versions(conn: &Connection, note_id: &str) -> Result<Vec<StoredVersion>, VaultError> {
+    let mut stmt = conn.prepare(
+        "SELECT created_time, trigger_kind, name, body_zstd, attachments_json FROM note_versions WHERE note_id = ?1 ORDER BY seq",
+    )?;
+    let rows = stmt.query_map([note_id], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Vec<u8>>(3)?, r.get::<_, String>(4)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (created_time, trigger_kind, name, blob, attachments_json) = row?;
+        out.push(StoredVersion { created_time, trigger_kind, name, body: decode_body(&blob)?, attachments_json });
+    }
+    Ok(out)
+}
+
+/// 正文是否已在笔记的版本历史里（避免把历史里已有的内容再存一遍）
+pub(crate) fn body_in_history(conn: &Connection, note_id: &str, body: &str) -> Result<bool, VaultError> {
+    Ok(all_versions(conn, note_id)?.iter().any(|v| v.body == body))
+}
+
+/// 插入一个版本（正文 zstd 压缩），返回版本号
+pub(crate) fn add_version(
+    conn: &Connection,
+    note_id: &str,
+    created_time: i64,
+    trigger_kind: &str,
+    name: &str,
+    body: &str,
+    attachments_json: &str,
+) -> Result<i64, VaultError> {
+    let z = zstd::encode_all(Cursor::new(body.as_bytes()), 3)?;
+    let seq: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM note_versions WHERE note_id = ?1",
+        [note_id],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO note_versions(note_id, seq, created_time, trigger_kind, name, body_zstd, attachments_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![note_id, seq, created_time, trigger_kind, name, z, attachments_json],
+    )?;
+    Ok(seq)
+}
 
 /// 为笔记当前正文创建一个版本快照（zstd 压缩）
 pub fn snapshot(vault: &Vault, note_id: &str, trigger_kind: &str, name: &str) -> Result<i64, VaultError> {

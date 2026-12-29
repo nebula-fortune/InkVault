@@ -488,28 +488,36 @@ fn sync_flow() {
     let past = dtj_core::crypto::now_ms() - 600_000;
     v.conn().execute("UPDATE notes SET updated_time = ?2 WHERE id = ?1", params![&n1, past]).unwrap();
 
-    // 合并（包内自带密钥参数，无需侧车文件）
-    let (rep, stats) = dtj_core::sync::merge_bundle(&v, &bundle2, "sync password 1").unwrap();
+    // 合并（包是同一保管库的快照，用会话里的主密钥打开，无需再输密码）
+    let (rep, stats) = dtj_core::sync::merge_bundle(&v, &bundle2).unwrap();
     assert_eq!(stats.notes, 4);
     assert_eq!(rep.added, 1); // 远端新增
-    assert_eq!(rep.applied, 2); // 共享笔记（远端较新）+ 删除状态（远端较新）
-    assert_eq!(rep.conflict_preserved, 1); // 共享笔记双方正文不同，本地版本已保留
+    assert_eq!(rep.applied, 1); // 删除状态（远端较新）
+    // 共享笔记：两边都把同一行改成了不同的内容 → git 式三路合并出冲突标记，双方都保留。
+    // 基点取自两边的版本历史（共同的 create 版本），不看时间——所以 updated_time 拨回过去也不影响
+    assert_eq!(rep.conflicted, 1);
+    assert_eq!(rep.conflicted_paths, vec!["工作/共享.md".to_string()]);
+    assert_eq!(rep.conflict_preserved, 0);
     assert_eq!(rep.notes_scanned, 4);
 
-    // 远端正文成为当前正文
+    // 当前正文带冲突标记，两边的内容都在
     let body: String =
         v.conn().query_row("SELECT body FROM notes WHERE id = ?1", [&n1], |r| r.get(0)).unwrap();
-    assert_eq!(body, "远端编辑");
+    assert!(body.contains("<<<<<<< 本机") && body.contains("======="), "{body}");
+    assert!(body.contains(">>>>>>> 另一设备"), "{body}");
+    assert!(body.contains(local_body) && body.contains("远端编辑"), "{body}");
+    assert_eq!(dtj_core::sync::pending_conflicts(&v).unwrap(), vec!["工作/共享.md".to_string()]);
 
     // 删除状态同步过来
     let trashed: i64 =
         v.conn().query_row("SELECT trashed FROM notes WHERE id = ?1", [&n2], |r| r.get(0)).unwrap();
     assert_eq!(trashed, 1);
 
-    // 本地正文没有丢：在 merge 版本里能找回
+    // 本地正文没有丢：在版本历史里能找回
     let versions = dtj_core::versioning::list_versions(&v, &n1).unwrap();
-    // create(1) + 本地 save(2) + merge 保留本地(3) + 远端版本顺延(4,5)
-    assert_eq!(versions.len(), 5);
+    // create(1) + 本地 save(2) + 远端的编辑(3) + 合并出冲突标记的版本(4)；两台设备共同经历过的
+    // create 版本、已经在历史里的本地正文都不重复搬入
+    assert_eq!(versions.len(), 4);
     let found = (1..=versions.len() as i64)
         .any(|s| dtj_core::versioning::version_body(&v, &n1, s).unwrap() == local_body);
     assert!(found, "本地编辑的正文必须在版本历史中");

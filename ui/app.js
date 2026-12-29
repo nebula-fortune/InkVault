@@ -11,8 +11,17 @@ let trashItems = [];
 
 const $ = (id) => document.getElementById(id);
 
+/* 状态栏消息：ttl 毫秒内不被空闲秒数轮询覆盖（同步结果这类要让人看清楚） */
+let stickyUntil = 0;
+function setStatus(text, ttl = 8000) {
+  $('status').textContent = text;
+  stickyUntil = Date.now() + ttl;
+}
+
 function showUnlock(msg) {
   exitEdit();
+  $('conflict-bar').classList.add('hidden');
+  $('btn-sync').classList.remove('busy');
   $('main-screen').classList.add('hidden');
   $('unlock-screen').classList.remove('hidden');
   $('unlock-error').textContent = msg || '';
@@ -46,7 +55,201 @@ async function loadNotes() {
   trashItems = await invoke('list_trashed');
   buildTree();
   renderList();
+  refreshConflictBar();
 }
+
+/* 冲突提示条：同步时两边改了同一处的笔记，列出路径、点击打开 */
+let pendingConflicts = [];
+let localDevice = '';
+async function refreshConflictBar() {
+  try {
+    const st = await invoke('sync_status');
+    pendingConflicts = st.pendingConflicts || [];
+    localDevice = st.device || '';
+  } catch (_) { pendingConflicts = []; }
+  const bar = $('conflict-bar');
+  if (!pendingConflicts.length) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
+  bar.innerHTML = '';
+  const head = document.createElement('span');
+  head.textContent = `⚠ ${pendingConflicts.length} 篇笔记带冲突标记（两台设备改了同一处，已像 git 一样 <<<<<<< / >>>>>>> 保留双方），请手动处理：`;
+  bar.appendChild(head);
+  for (const p of pendingConflicts) {
+    const a = document.createElement('span');
+    a.className = 'cpath';
+    a.textContent = p;
+    a.onclick = () => { exitEdit(); openNote(p).then(enterEdit); };
+    bar.appendChild(a);
+  }
+  bar.classList.remove('hidden');
+}
+
+/* 同步：按钮 / 设置浮层 / 事件 */
+function syncForm() {
+  const kind = $('sync-kind').value;
+  const f = {
+    kind,
+    path: $('sync-path').value.trim() || null,
+    url: $('sync-url').value.trim() || null,
+    user: $('sync-user').value.trim() || null,
+    password: $('sync-password').value || null,
+  };
+  if (kind === 'filesystem') { f.url = null; f.user = null; f.password = null; }
+  return f;
+}
+
+async function openSyncSettings() {
+  $('sync-error').textContent = '';
+  $('sync-test-result').textContent = '';
+  $('sync-password').value = '';
+  try {
+    const st = await invoke('sync_status');
+    const t = st.target;
+    $('sync-current').textContent = st.describe
+      ? `当前目标：${st.describe} · 上次同步 ${st.lastSyncMs ? fmtTime(st.lastSyncMs) : '从未'}${st.syncing ? ' · 同步中…' : ''}`
+      : '尚未配置同步目标。';
+    $('sync-kind').value = t ? t.kind : 'filesystem';
+    $('sync-path').value = t && t.kind === 'filesystem' ? t.path : '';
+    $('sync-url').value = t && t.kind === 'webdav' ? t.url : '';
+    $('sync-user').value = t && t.kind === 'webdav' ? t.user : '';
+    $('sync-password').placeholder = t && t.hasPassword ? '已保存（留空沿用）' : '';
+    $('sync-interval').value = st.intervalMinutes || 15;
+    $('sync-device').value = st.device || '';
+    if (t && t.kind === 'webdav' && !t.user) $('sync-user').value = '';
+  } catch (e) {
+    $('sync-current').textContent = '';
+  }
+  syncKindChanged();
+  $('sync-overlay').classList.remove('hidden');
+}
+
+function syncKindChanged() {
+  const webdav = $('sync-kind').value === 'webdav';
+  $('sync-fs-fields').classList.toggle('hidden', webdav);
+  $('sync-webdav-fields').classList.toggle('hidden', !webdav);
+}
+
+async function saveSyncSettings() {
+  $('sync-error').textContent = '';
+  const f = syncForm();
+  const interval = parseInt($('sync-interval').value, 10);
+  const device = $('sync-device').value.trim();
+  if (f.kind === 'filesystem' && !f.path) { $('sync-error').textContent = '请填写文件夹路径'; return; }
+  if (f.kind === 'webdav' && !f.url) { $('sync-error').textContent = '请填写 WebDAV 地址'; return; }
+  if (!(interval >= 1)) { $('sync-error').textContent = '同步间隔至少 1 分钟'; return; }
+  try {
+    await invoke('sync_set_target', {
+      kind: f.kind, path: f.path, url: f.url, user: f.user, password: f.password,
+      intervalMinutes: interval, device: device || null,
+    });
+    $('sync-overlay').classList.add('hidden');
+    setStatus('同步设置已保存，开始同步…');
+    await invoke('sync_run');
+  } catch (e) {
+    $('sync-error').textContent = String(e);
+  }
+}
+
+async function testSyncSettings() {
+  $('sync-error').textContent = '';
+  $('sync-test-result').textContent = '正在连接…';
+  const f = syncForm();
+  try {
+    const r = await invoke('sync_test_target', { kind: f.kind, path: f.path, url: f.url, user: f.user, password: f.password });
+    $('sync-test-result').textContent = r.message;
+    $('sync-test-result').style.color = r.ok ? 'var(--fg)' : 'var(--danger)';
+  } catch (e) {
+    $('sync-test-result').textContent = String(e);
+    $('sync-test-result').style.color = 'var(--danger)';
+  }
+}
+
+async function clearSyncSettings() {
+  $('sync-error').textContent = '';
+  try {
+    await invoke('sync_clear_target');
+    $('sync-current').textContent = '已清除同步目标（本地数据不受影响）。';
+    $('sync-path').value = ''; $('sync-url').value = ''; $('sync-user').value = ''; $('sync-password').value = '';
+    setStatus('已清除同步目标');
+  } catch (e) {
+    $('sync-error').textContent = String(e);
+  }
+}
+
+function describeSyncDone(p) {
+  const parts = [];
+  if (p.pulled > 0) {
+    parts.push(`拉取并合并 ${p.pulled} 个同步包（新增 ${p.added} · 采用另一设备 ${p.applied} · 三路合并 ${p.merged} · 冲突 ${p.conflicted}）`);
+  } else {
+    parts.push('已是最新');
+  }
+  parts.push(p.pushed ? `已推送本机状态（${fmtSize(p.pushedBytes)}）` : '无变化，未推送');
+  if (p.pruned > 0) parts.push(`清理旧包 ${p.pruned}`);
+  return parts.join('，');
+}
+
+/* 同步后笔记内容可能变了：没在编辑就刷新列表和当前笔记；编辑中只提示 */
+async function onNotesChanged() {
+  if ($('main-screen').classList.contains('hidden')) return;
+  if ($('editor')) {
+    setStatus('已合并其他设备的修改；当前正在编辑，保存后重新打开笔记即可看到合并结果', 15000);
+    await loadNotes();
+    return;
+  }
+  await loadNotes();
+  if (currentNote && !historyOpen) {
+    try {
+      await openNote(currentNote.path);
+    } catch (_) {
+      // 另一台设备把这篇笔记移进了回收站
+      currentNote = null;
+      $('view-body').innerHTML = '<div class="placeholder">← 这篇笔记已在其他设备上移入回收站</div>';
+      $('view-toolbar').classList.add('hidden');
+    }
+  }
+}
+
+$('btn-sync').onclick = async () => {
+  try {
+    const st = await invoke('sync_status');
+    if (!st.target) { openSyncSettings(); return; }
+    await invoke('sync_run');
+  } catch (_) { /* 锁定等情况忽略 */ }
+};
+$('btn-sync-settings').onclick = openSyncSettings;
+$('btn-sync-close').onclick = () => $('sync-overlay').classList.add('hidden');
+$('btn-sync-save').onclick = saveSyncSettings;
+$('btn-sync-test').onclick = testSyncSettings;
+$('btn-sync-clear').onclick = clearSyncSettings;
+$('sync-kind').onchange = syncKindChanged;
+
+(async () => {
+  try {
+    const { listen } = window.__TAURI__.event;
+    await listen('sync-progress', (e) => {
+      const btn = $('btn-sync');
+      const stage = e.payload && e.payload.stage;
+      if (stage === 'start' || stage === 'pull' || stage === 'push') {
+        btn.classList.add('busy');
+        setStatus(stage === 'pull' ? '同步中：拉取其他设备的修改…' : stage === 'push' ? '同步中：推送本机状态…' : '同步中…', 60000);
+      } else if (stage === 'busy') {
+        setStatus('同步正在进行中…');
+      }
+    });
+    await listen('sync-done', async (e) => {
+      $('btn-sync').classList.remove('busy');
+      const p = e.payload;
+      const pending = p.pendingConflicts || [];
+      setStatus(describeSyncDone(p) + (pending.length ? ` · ⚠ ${pending.length} 篇笔记待处理冲突` : ''), pending.length ? 30000 : 12000);
+      await refreshConflictBar();
+    });
+    await listen('sync-error', (e) => {
+      $('btn-sync').classList.remove('busy');
+      setStatus('同步失败: ' + (e.payload && e.payload.message), 30000);
+    });
+    await listen('notes-changed', onNotesChanged);
+  } catch (_) {}
+})();
+
 
 /* 左栏：从笔记路径构建笔记本树（底部带回收站入口） */
 function buildTree() {
@@ -141,7 +344,8 @@ async function openNote(path) {
   const note = await invoke('read_note', { path });
   currentNote = note;
   lastDraft = note.body;
-  $('view-title').textContent = note.title || '(无标题)';
+  const conflicts = note.conflicts || 0;
+  $('view-title').textContent = (note.title || '(无标题)') + (conflicts ? `  ⚠ ${conflicts} 处冲突` : '');
   setToolbar('view');
   const body = $('view-body');
   body.innerHTML = '';
@@ -150,9 +354,15 @@ async function openNote(path) {
   meta.textContent = note.path;
   const rendered = document.createElement('div');
   rendered.className = 'rendered';
-  rendered.innerHTML = note.html; // pulldown-cmark 渲染 + 附件 data URI + 笔记链接
+  rendered.innerHTML = note.html; // pulldown-cmark 渲染 + 附件 data URI + 笔记链接 + 冲突块
   body.appendChild(meta);
   body.appendChild(rendered);
+  // 冲突块里属于本机的那一边标出来
+  if (localDevice) {
+    rendered.querySelectorAll('.conflict-label[data-device]').forEach((el) => {
+      if (el.dataset.device === localDevice) el.textContent += '（本机）';
+    });
+  }
   renderList();
 }
 
@@ -345,6 +555,24 @@ document.addEventListener('click', (e) => {
   }
 });
 
+/* 冲突块：点「采用这边」→ 生成一个新版本（像保存一样），之后自动同步推给其他设备 */
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('button.conflict-take');
+  if (!btn || !currentNote) return;
+  const block = Number(btn.dataset.block);
+  const side = Number(btn.dataset.side);
+  document.querySelectorAll('button.conflict-take').forEach((b) => { b.disabled = true; });
+  try {
+    const r = await invoke('sync_resolve_conflict', { noteId: currentNote.id, block, side });
+    setStatus(r.remaining > 0 ? `已采用，还剩 ${r.remaining} 处冲突` : '冲突已处理完毕', 10000);
+    await openNote(currentNote.path);
+    await loadNotes();
+  } catch (err) {
+    setStatus('处理冲突失败: ' + err, 15000);
+    document.querySelectorAll('button.conflict-take').forEach((b) => { b.disabled = false; });
+  }
+});
+
 /* 搜索（300ms 防抖） */
 let searchTimer = null;
 $('search-box').addEventListener('input', () => {
@@ -463,7 +691,7 @@ setInterval(async () => {
     if (st.locked && !$('main-screen').classList.contains('hidden')) {
       showUnlock('空闲超时，已自动锁定（改动已做检查点）');
     } else if (!st.locked) {
-      $('status').textContent = `空闲 ${st.idleSeconds}s / ${st.idleLimit}s`;
+      if (Date.now() >= stickyUntil) $('status').textContent = `空闲 ${st.idleSeconds}s / ${st.idleLimit}s`;
     }
   } catch (_) { /* 忽略轮询错误 */ }
 }, 5000);

@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -9,9 +8,11 @@ use rusqlite::{params, Connection, OpenFlags};
 use crate::crypto::sha256_hex;
 use crate::error::VaultError;
 use crate::joplin_diff;
+use crate::merge::{reconcile, Outcome};
 use crate::model::{AttachmentRef, DryRunStats, ImportReport, ReplayStats};
 use crate::notes;
 use crate::search;
+use crate::versioning::{add_version, all_versions, body_in_history, decode_body};
 use crate::vault::Vault;
 use crate::export::sanitize_segment;
 
@@ -303,45 +304,6 @@ struct Matched {
     merge_snapshot: Option<String>,
 }
 
-/// 三路对账的结论
-#[derive(Debug)]
-enum Outcome {
-    /// Joplin 的正文没变（或两边已经相同）：墨匣的不动
-    Unchanged,
-    /// 墨匣没改：直接更新到 Joplin 的版本
-    TakeTheirs,
-    /// 两边都改了：把 Joplin 的改动叠加到墨匣版本上的合并结果
-    Merged { body: String, conflicted: bool },
-}
-
-/// 以 base 为共同基点对账 ours（墨匣现行）与 theirs（Joplin 现行）——git 的做法：
-/// 谁改了什么看内容，不看时间。基点未知（极旧数据）时才退回按时间取舍。
-fn reconcile(base: Option<&str>, ours: &str, theirs: &str, ours_time: i64, theirs_time: i64) -> Outcome {
-    if ours == theirs {
-        return Outcome::Unchanged;
-    }
-    match base {
-        Some(b) if b == theirs => Outcome::Unchanged,
-        Some(b) if b == ours => Outcome::TakeTheirs,
-        Some(b) => {
-            let (body, conflicted) = crate::merge::three_way(b, ours, theirs, "墨匣", "Joplin");
-            // Joplin 的改动墨匣里早就有了：合并结果与墨匣现行相同
-            if body == ours { Outcome::Unchanged } else { Outcome::Merged { body, conflicted } }
-        }
-        None if theirs_time > ours_time => Outcome::TakeTheirs,
-        None => Outcome::Unchanged,
-    }
-}
-
-/// 保管库里一条已有的版本（正文已解压）
-struct StoredVersion {
-    created_time: i64,
-    trigger_kind: String,
-    name: String,
-    body: String,
-    attachments_json: String,
-}
-
 /// 按 Joplin 笔记 id 分组读出保管库里已导入的笔记（组内按导入先后）
 fn load_existing(conn: &Connection) -> Result<HashMap<String, Vec<ExistingNote>>, VaultError> {
     let rows: Vec<(String, ExistingNote)> = {
@@ -433,7 +395,7 @@ fn consolidate_duplicates(
             }
             // 副本上的修改叠加到主干
             let base = extra.base.as_deref();
-            match reconcile(base, &primary.body, &extra.body, primary.updated_time, extra.updated_time) {
+            match reconcile(base, &primary.body, &extra.body, primary.updated_time, extra.updated_time, "墨匣", "Joplin") {
                 Outcome::Unchanged => {}
                 Outcome::TakeTheirs => {
                     primary.body = extra.body.clone();
@@ -483,27 +445,6 @@ fn consolidate_duplicates(
     Ok((removed, conflicted_ids))
 }
 
-fn decode_body(blob: &[u8]) -> Result<String, VaultError> {
-    let raw = zstd::decode_all(Cursor::new(blob))?;
-    String::from_utf8(raw).map_err(|e| VaultError::Other(e.to_string()))
-}
-
-/// 某条笔记的全部版本（按版本号）
-fn all_versions(conn: &Connection, note_id: &str) -> Result<Vec<StoredVersion>, VaultError> {
-    let mut stmt = conn.prepare(
-        "SELECT created_time, trigger_kind, name, body_zstd, attachments_json FROM note_versions WHERE note_id = ?1 ORDER BY seq",
-    )?;
-    let rows = stmt.query_map([note_id], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Vec<u8>>(3)?, r.get::<_, String>(4)?))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (created_time, trigger_kind, name, blob, attachments_json) = row?;
-        out.push(StoredVersion { created_time, trigger_kind, name, body: decode_body(&blob)?, attachments_json });
-    }
-    Ok(out)
-}
-
 /// 某条笔记已有的 Joplin 历史版本：(修订时间, 正文)
 fn history_keys(conn: &Connection, note_id: &str) -> Result<HashSet<(i64, String)>, VaultError> {
     let mut stmt = conn.prepare(
@@ -516,11 +457,6 @@ fn history_keys(conn: &Connection, note_id: &str) -> Result<HashSet<(i64, String
         out.insert((t, decode_body(&blob)?));
     }
     Ok(out)
-}
-
-/// 正文是否已在笔记的版本历史里（避免把历史里已有的内容再存一遍）
-fn body_in_history(conn: &Connection, note_id: &str, body: &str) -> Result<bool, VaultError> {
-    Ok(all_versions(conn, note_id)?.iter().any(|v| v.body == body))
 }
 
 /// 被覆盖/合并之前，把笔记的现行正文存为 merge 版本（历史里已有就不重复）。
@@ -537,29 +473,6 @@ fn preserve_current(
     }
     add_version(conn, note_id, created_time, "merge", name, body, "[]")?;
     Ok(true)
-}
-
-/// 插入一个版本（正文 zstd 压缩），返回版本号
-fn add_version(
-    conn: &Connection,
-    note_id: &str,
-    created_time: i64,
-    trigger_kind: &str,
-    name: &str,
-    body: &str,
-    attachments_json: &str,
-) -> Result<i64, VaultError> {
-    let z = zstd::encode_all(Cursor::new(body.as_bytes()), 3)?;
-    let seq: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(seq), 0) + 1 FROM note_versions WHERE note_id = ?1",
-        [note_id],
-        |r| r.get(0),
-    )?;
-    conn.execute(
-        "INSERT INTO note_versions(note_id, seq, created_time, trigger_kind, name, body_zstd, attachments_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![note_id, seq, created_time, trigger_kind, name, z, attachments_json],
-    )?;
-    Ok(seq)
 }
 
 /// 占用一个路径；已被其他笔记占用时追加「 (2)」「 (3)」… 直到空闲
@@ -780,7 +693,7 @@ fn import_in_tx(src: &Connection, vault: &Vault, opts: &ImportOptions) -> Result
         // ---- 正文对账：以共同基点看谁改了什么 ----
         let (_, live_path) = split_trash(&e.path);
         let cur_dir = parent_dir(live_path);
-        let outcome = reconcile(base.as_deref(), &e.body, &n.body, e.updated_time, n.updated_time);
+        let outcome = reconcile(base.as_deref(), &e.body, &n.body, e.updated_time, n.updated_time, "墨匣", "Joplin");
         let changed = !matches!(&outcome, Outcome::Unchanged);
         let mut merge_snapshot = None;
         let mut body = e.body.clone();

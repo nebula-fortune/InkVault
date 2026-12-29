@@ -221,6 +221,81 @@ article h1 { font-size: 24px; margin: 0 0 4px; }
   outline: none;
 }
 .overlay-card input:focus { border-color: var(--accent); }
+.overlay-card.wide { width: 540px; max-height: 92vh; overflow-y: auto; }
+.overlay-card.wide label { display: block; margin-top: 10px; }
+.overlay-card select {
+  width: 100%;
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--panel2) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8'><path d='M1 1l5 5 5-5' fill='none' stroke='%238a90a3' stroke-width='1.5'/></svg>") no-repeat right 12px center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--fg);
+  padding: 10px 34px 10px 12px;
+  font-size: 14px;
+  margin: 8px 0 4px;
+  outline: none;
+}
+.overlay-card select option { background: var(--panel2); color: var(--fg); }
+.overlay-card.wide .row button { flex: 1; }
+.overlay-card code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
+#sync-current { margin-bottom: 4px; }
+#sync-test-result { margin-top: 10px; min-height: 16px; }
+
+/* 冲突提示条：同步合并出的冲突标记等用户处理 */
+.conflict-bar {
+  background: rgba(255, 107, 107, 0.14);
+  border-bottom: 1px solid var(--danger);
+  color: var(--fg);
+  padding: 6px 14px;
+  font-size: 13px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+}
+.conflict-bar .cpath { color: var(--danger); cursor: pointer; text-decoration: underline; }
+.conflict-bar .cpath:hover { filter: brightness(1.3); }
+#btn-sync.busy { animation: syncspin 1.2s linear infinite; }
+
+/* 笔记预览里的冲突块：上下对照两边，各带「采用这边」 */
+.conflict-block {
+  border: 1px solid var(--danger);
+  border-radius: 10px;
+  margin: 14px 0;
+  background: rgba(255, 107, 107, 0.06);
+  overflow: hidden;
+}
+.conflict-head {
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--fg);
+  background: rgba(255, 107, 107, 0.14);
+}
+.conflict-side { padding: 8px 14px 10px; }
+.conflict-side.side1 { border-top: 1px dashed var(--border); }
+.conflict-side-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.conflict-label {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+}
+.conflict-side.side1 .conflict-label { background: #b8772b; }
+.conflict-take { padding: 4px 12px; font-size: 12px; }
+.conflict-take:disabled { opacity: 0.5; cursor: default; }
+.conflict-content > :first-child { margin-top: 0; }
+.conflict-content > :last-child { margin-bottom: 0; }
+.view-title .badge { color: var(--danger); font-size: 13px; margin-left: 8px; }
+@keyframes syncspin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 
 /* 历史面板 */
 .ver-row {

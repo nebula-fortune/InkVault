@@ -14,6 +14,9 @@ pub struct Vault {
     conn: Connection,
     pub db_path: PathBuf,
     pub kdf: KdfInfo,
+    /// 会话期间保留的主密钥：同步时用它打开同步包 / 导出用的临时副本
+    /// （SQLCipher 连接本来就持有密钥，暴露面不变；锁定时随会话一起释放）
+    master: Zeroizing<Vec<u8>>,
 }
 
 impl std::fmt::Debug for Vault {
@@ -118,7 +121,7 @@ fn open_with_master(db_path: &Path, master: &[u8], info: KdfInfo) -> Result<Vaul
     schema::migrate(&conn)?;
     conn.pragma_update(None, "foreign_keys", true)?;
     reset_failures(db_path);
-    Ok(Vault { conn, db_path: db_path.to_path_buf(), kdf: info })
+    Ok(Vault { conn, db_path: db_path.to_path_buf(), kdf: info, master: Zeroizing::new(master.to_vec()) })
 }
 
 fn random_master_key() -> Zeroizing<Vec<u8>> {
@@ -175,7 +178,8 @@ impl Vault {
         let conn = open_conn(db_path, &master)?;
         schema::init(&conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        Ok((Vault { conn, db_path: db_path.to_path_buf(), kdf: info }, mnemonic))
+        let vault = Vault { conn, db_path: db_path.to_path_buf(), kdf: info, master: Zeroizing::new(master.to_vec()) };
+        Ok((vault, mnemonic))
     }
 
     pub fn open(db_path: &Path, password: &str) -> Result<Vault, VaultError> {
@@ -196,6 +200,19 @@ impl Vault {
 
     pub fn conn(&self) -> &Connection {
         &self.conn
+    }
+
+    /// 用本保管库的主密钥打开一个数据库副本（同步包、导出用的临时副本）。
+    /// 主密钥对不上 → 明确报错；不碰侧车文件、不计解锁失败次数。
+    pub(crate) fn open_copy(&self, db_path: &Path) -> Result<Connection, VaultError> {
+        let conn = open_conn(db_path, &self.master)?;
+        if let Err(e) = verify_meta(&conn, db_path) {
+            return Err(match e {
+                VaultError::AuthFailed => VaultError::ForeignBundle,
+                other => other,
+            });
+        }
+        Ok(conn)
     }
 }
 

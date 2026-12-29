@@ -41,6 +41,12 @@ pub fn rebuild_index(vault: &Vault) -> Result<usize, VaultError> {
     Ok(n)
 }
 
+/// 把一条笔记移出索引（进了回收站）
+pub fn remove_note(vault: &Vault, note_id: &str) -> Result<(), VaultError> {
+    vault.conn().execute("DELETE FROM notes_fts WHERE note_id = ?1", [note_id])?;
+    Ok(())
+}
+
 pub fn update_note(vault: &Vault, note_id: &str) -> Result<(), VaultError> {
     let conn = vault.conn();
     conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", [note_id])?;
@@ -68,7 +74,8 @@ pub fn search(vault: &Vault, query: &str, limit: usize) -> Result<Vec<(String, S
     }
     let match_q = terms.join(" AND ");
     let mut stmt = vault.conn().prepare(
-        "SELECT notes.id, notes.path, notes.title FROM notes_fts JOIN notes ON notes.id = notes_fts.note_id WHERE notes_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+        "SELECT notes.id, notes.path, notes.title FROM notes_fts JOIN notes ON notes.id = notes_fts.note_id \
+         WHERE notes_fts MATCH ?1 AND notes.trashed = 0 ORDER BY rank LIMIT ?2",
     )?;
     let rows =
         stmt.query_map(params![match_q, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;

@@ -93,14 +93,52 @@ pub struct MergeReport {
     pub notes_scanned: usize,
     /// 远端新增（整条搬入，含版本）
     pub added: usize,
-    /// 远端较新、已应用到本地
+    /// 本机没改、采用了远端正文（含远端较新的回收站/恢复等状态）
     pub applied: usize,
-    /// 双方正文不同、已按 merge 版本双保留
+    /// 两边都改了、三路合并成新版本
+    pub merged: usize,
+    /// 两边改了同一处、合并后带冲突标记（路径见 conflicted_paths）
+    pub conflicted: usize,
+    pub conflicted_paths: Vec<String>,
+    /// 基点未知时按时间取舍、输家正文存为 merge 版本的条数
     pub conflict_preserved: usize,
-    /// 本地较新或相同（无需改动）
+    /// 无需改动
     pub unchanged: usize,
     /// 新并入的附件 blob 数
     pub blobs_added: usize,
+}
+
+impl MergeReport {
+    /// 把另一个包的统计累加进来（冲突按笔记去重：同一篇连着几个包都冲突只算一处）
+    pub fn add(&mut self, o: &MergeReport) {
+        self.notes_scanned += o.notes_scanned;
+        self.added += o.added;
+        self.applied += o.applied;
+        self.merged += o.merged;
+        self.conflicted_paths.extend(o.conflicted_paths.iter().cloned());
+        self.conflicted_paths.sort();
+        self.conflicted_paths.dedup();
+        self.conflicted = self.conflicted_paths.len();
+        self.conflict_preserved += o.conflict_preserved;
+        self.unchanged += o.unchanged;
+        self.blobs_added += o.blobs_added;
+    }
+}
+
+/// 一次同步（拉取 + 推送）的结果
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SyncReport {
+    /// 拉取并合并的同步包数
+    pub pulled: usize,
+    /// 合并统计（所有拉取的包合计）
+    pub merge: MergeReport,
+    /// 推送的同步包文件名与字节数
+    pub pushed_name: Option<String>,
+    pub pushed_bytes: i64,
+    /// 清理掉的旧同步包数
+    pub pruned: usize,
+    /// 本次同步完成的时间（毫秒）
+    pub finished_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
