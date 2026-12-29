@@ -56,31 +56,40 @@ echo "产物: $DEB / ${APPIMAGE:-（无 AppImage）}"
 
 echo "== 3) 创建 Gitee 发行版（tag $TAG） =="
 python3 - "$VER" "$REPO_API" "$TOKEN" << 'PYEOF'
-import json, sys, urllib.request
+import json, os, sys, urllib.error, urllib.request
 ver, api, token = sys.argv[1], sys.argv[2], sys.argv[3]
-body = f"""墨匣 InkVault v{ver}
+# 更新内容：有 updates/notes-v<版本>.md 就用它（仓库里留档），没有就只写安装方法
+notes_path = f"updates/notes-v{ver}.md"
+notes = open(notes_path, encoding="utf-8").read().strip() if os.path.exists(notes_path) else ""
+body = (f"墨匣 InkVault v{ver}\n\n" + (notes + "\n\n" if notes else "") + f"""## 安装
 
-安装（amd64）：
-- deb：`sudo dpkg -i InkVault_{ver}_amd64.deb`
-- AppImage：`chmod +x InkVault_{ver}_amd64.AppImage && ./InkVault_{ver}_amd64.AppImage`
-- 便携 CLI：`cargo build --release -p dtj-cli`，产物 target/release/inkvault（deb 里只有 GUI）
-- 多台设备同步：在「同步设置」里填同一个文件夹 / WebDAV 目标；新设备在解锁界面点「从同步目标建库」
-"""
-import urllib.error
+- Debian/Ubuntu：`sudo dpkg -i InkVault_{ver}_amd64.deb`（装完在应用菜单出现「InkVault」；deb 里只有图形界面）
+- 任意 Linux：AppImage（在 [GitHub Releases](https://github.com/nebula-fortune/InkVault/releases/tag/v{ver})，
+  超过了 Gitee 的附件上限）：`chmod +x InkVault_{ver}_amd64.AppImage && ./InkVault_{ver}_amd64.AppImage`
+- Windows：`InkVault_{ver}_x64-setup.exe`，另有命令行版 `InkVault_{ver}_x64-cli.exe`
+- 命令行 `inkvault`（Linux）：`cargo build --release -p dtj-cli`，产物 `target/release/inkvault`
+""")
+auth = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+def call(method, url, data=None):
+    req = urllib.request.Request(url, data=data, method=method, headers=auth)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read())
 try:
-    req = urllib.request.Request(f"{api}/releases/tags/v{ver}",
-        headers={"Authorization": f"Bearer {token}"})
-    d = json.load(urllib.request.urlopen(req, timeout=60))
-    print("发行版已存在，复用 id:", d["id"])
+    d = call("GET", f"{api}/releases/tags/v{ver}")
+    print("发行版已存在（多半是 CI 先建的），复用 id:", d["id"])
+    # CI 建的发行版说明很简短，换成完整的
+    try:
+        d = call("PATCH", f"{api}/releases/{d['id']}",
+                 json.dumps({"name": f"InkVault v{ver}", "body": body}).encode())
+        print("  发行版说明已更新")
+    except urllib.error.HTTPError as e:
+        print("  ⚠ 发行版说明更新失败（不影响发布）:", e.code)
 except urllib.error.HTTPError as e:
     if e.code != 404:
         raise
-    req = urllib.request.Request(
-        f"{api}/releases",
-        data=json.dumps({"tag_name": f"v{ver}", "target_commitish": "main",
-                         "name": f"InkVault v{ver}", "body": body, "prerelease": False}).encode(),
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    d = json.load(urllib.request.urlopen(req, timeout=60))
+    d = call("POST", f"{api}/releases",
+             json.dumps({"tag_name": f"v{ver}", "target_commitish": "main",
+                         "name": f"InkVault v{ver}", "body": body, "prerelease": False}).encode())
     print("发行版已创建 id:", d["id"])
 open("/tmp/inkvault-release-id", "w").write(str(d["id"]))
 PYEOF
