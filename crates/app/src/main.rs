@@ -1120,7 +1120,10 @@ mod tests {
 
     #[test]
     fn expand_home_handles_tilde_prefixes() {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/u".to_string());
+        // 和实现用同一套解析（Windows 没有 HOME，只有 USERPROFILE）；都没有就没什么可测
+        let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) else {
+            return;
+        };
         assert_eq!(expand_home("~/notes.dtj"), PathBuf::from(&home).join("notes.dtj"));
         assert_eq!(expand_home("  ~  "), PathBuf::from(&home));
         assert_eq!(expand_home("~foo/notes.dtj"), PathBuf::from("~foo/notes.dtj"), "没有斜杠的 ~ 不展开");
