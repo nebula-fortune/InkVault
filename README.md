@@ -75,7 +75,7 @@ cargo run -p dtj-cli -- init notes.dtj
 cargo run -p dtj-cli -- import-joplin --db ~/.config/joplin-desktop/database.sqlite \
     --resources ~/.config/joplin-desktop/resources --dry-run
 
-# 真正导入（先解锁保管库）
+# 真正导入（先解锁保管库）。可以重复执行：按 Joplin 笔记 id 对账，修改像 git 一样依次叠加，不会产生重复记录
 cargo run -p dtj-cli -- import-joplin --vault notes.dtj \
     --db ~/.config/joplin-desktop/database.sqlite \
     --resources ~/.config/joplin-desktop/resources
@@ -137,10 +137,11 @@ cargo tauri build --bundles deb
 - **恢复密钥**：`init` 时一次性展示，不落盘明文；`recover` 重置主密码、`recovery-rotate` 重新生成（旧的失效）。丢失主密码 + 未备份助记词 + 未备份 kdf.json = 数据无法恢复。
 - **版本管理**：每次保存/导入/新建/锁定检查点/恢复都生成版本；正文 zstd 压缩；恢复 = 生成新版本，永不覆盖历史。刻意不用 git（明文历史会泄露凭据）。
 - **草稿与里程碑**：编辑中每 20 秒自动保存（更新正文与索引，不产生版本）；显式保存、锁定检查点才是版本里程碑。
-- **回收站**：删除是软删除（路径移入 `.__trash/` 前缀），搜索/检查点/导出自动排除；恢复时若原路径被占则自动改名「(已恢复)」。schema 自动迁移（v1→v2，打开旧库时生效）。
+- **回收站**：删除是软删除（路径移入 `.__trash/` 前缀），搜索/检查点/导出自动排除；恢复时若原路径被占则自动改名「(已恢复)」。schema 自动迁移（v1→v2 加回收站列、v2→v3 加 Joplin 合并基点列，打开旧库时生效）。
 - **同步包（第一阶段）**：`sync-export` 导出**单文件自描述加密快照**（包头一行密钥参数 + SQLCipher 数据库字节，密码同保管库），放进网盘/Syncthing 即可在设备间传递，无需同步 SQLite 工作文件；`sync-unpack` 展开成工作副本，`sync-merge` 笔记级合并：`updated_time` 新者为正文，**输家内容自动存为 merge 版本**（双方永不丢字），删除/恢复的时间戳参与新旧判定，附件内容寻址幂等并入。
 - **版本对比**：CLI `diff` 命令 / GUI 历史面板（版本列表 → 彩色 unified diff → 一键恢复，恢复不丢历史无需确认）。
 - **Joplin 修订回放**：diff-match-patch JSON 补丁按 `parent_id` 链精确重建（位置按 UTF-16 码元，与 JS 实现一致）。正向断链时以当前正文为链末真值**反向回放**补丁链，两段状态并集拼接（每步严格校验，绝不猜测）；仍无法对齐的笔记标记 partial 并保留原始 diff。真实库实测：22/23 笔记完整（69 个历史版本，3 条靠反向救回）。
+- **重复导入 Joplin（git 的做法：修改依次叠加）**：`import-joplin` 可以反复执行（Joplin 里又改了东西之后再导一次即可）。按 Joplin 笔记 id（`imported_from`）对账，历史是一条链，任何修改都接在最新版本后面，不产生重复记录、也不搞「谁新谁赢」。共同基点 = 上次对账时 Joplin 的正文（`notes.joplin_base`，老库从历史里的导入快照自动推导），于是「谁改了什么」看内容就知道：Joplin 没改 → 不动；墨匣没改 → 更新到 Joplin 的版本；**两边都改了 → 三路合并成新版本**——改的不是同一处自动合并（`diffy`），改了同一处就像 git 一样用 `<<<<<<< 墨匣 / ======= / >>>>>>> Joplin` 标记把双方都留在正文里，导入报告会列出需要手动处理的笔记。之前导入过、现在进了 Joplin 回收站的笔记：墨匣没改过就跟着移入墨匣回收站，改过则保留（git 的 modify/delete 冲突）；Joplin 里彻底删除的笔记保持不动。标题、待办状态、所在笔记本这些墨匣改不了的字段始终跟 Joplin。历史版本按（修订时间, 正文）去重，不会重复写入。旧版重复导入留下的多条记录会在下次导入时把各副本的修改叠加成一条。整个导入在一个事务里，中途失败整体回滚。
 - **搜索**：jieba 预分词 + FTS5，索引在加密库内；`PRAGMA temp_store = MEMORY` 避免明文临时文件。
 - **导出**：只导出当前版本为明文文件夹；Joplin 笔记链接改写为 Obsidian 双链，附件引用改写为相对路径。
 
@@ -153,6 +154,7 @@ cargo tauri build --bundles deb
 - [x] 回收站：软删除/恢复/撞名自动改名，schema v1→v2 自动迁移
 - [x] 托盘：关闭即隐藏（隐藏前自动锁定），菜单 显示/锁定/退出
 - [x] Joplin 修订 diff 回放：正向 + **反向回补**（22/23 完整，1 条 partial 保留原始 diff）
+- [x] Joplin 重复导入：git 的做法——按内容三路合并、修改在最新版本上依次叠加；冲突用标记保留双方
 - [x] GUI 最小版（Tauri 2）：解锁/恢复解锁、三栏布局、Markdown 阅读、搜索、空闲自动锁定（看门狗线程）
 - [x] 打包：deb 安装包（tauri-cli，含 Description/图标/.desktop）
 - [x] 同步第一阶段：自描述加密同步包（export/unpack/merge，笔记级合并冲突双保留）

@@ -221,12 +221,14 @@ fn merge_from(vault: &Vault, bundle: &Vault) -> Result<MergeReport, VaultError> 
         updated_time: i64,
         imported_from: String,
         trashed: i64,
+        /// 最近一次对账时 Joplin 的正文；NULL = 未知（原样传递，不能变成空串）
+        joplin_base: Option<String>,
     }
     let src_notes: Vec<SrcNote> = {
         let mut stmt = src.prepare(
             "SELECT id, path, title, body, COALESCE(is_todo,0), COALESCE(todo_due,0), COALESCE(todo_completed,0), \
              COALESCE(source,''), COALESCE(source_url,''), COALESCE(created_time,0), COALESCE(updated_time,0), \
-             COALESCE(imported_from,''), COALESCE(trashed,0) FROM notes",
+             COALESCE(imported_from,''), COALESCE(trashed,0), joplin_base FROM notes",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(SrcNote {
@@ -243,6 +245,7 @@ fn merge_from(vault: &Vault, bundle: &Vault) -> Result<MergeReport, VaultError> 
                 updated_time: r.get(10)?,
                 imported_from: r.get(11)?,
                 trashed: r.get(12)?,
+                joplin_base: r.get(13)?,
             })
         })?;
         rows.filter_map(|x| x.ok()).collect()
@@ -317,10 +320,10 @@ fn merge_from(vault: &Vault, bundle: &Vault) -> Result<MergeReport, VaultError> 
             None => {
                 // 远端新增：整条搬入（含版本）
                 dst.execute(
-                    "INSERT INTO notes(id, path, title, body, is_todo, todo_due, todo_completed, source, source_url, created_time, updated_time, imported_from, trashed) \
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                    "INSERT INTO notes(id, path, title, body, is_todo, todo_due, todo_completed, source, source_url, created_time, updated_time, imported_from, trashed, joplin_base) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
                     params![n.id, n.path, n.title, n.body, n.is_todo, n.todo_due, n.todo_completed,
-                            n.source, n.source_url, n.created_time, n.updated_time, n.imported_from, n.trashed],
+                            n.source, n.source_url, n.created_time, n.updated_time, n.imported_from, n.trashed, n.joplin_base],
                 )?;
                 copy_versions(vault, src, &n.id)?;
                 search::update_note(vault, &n.id)?;
@@ -342,9 +345,9 @@ fn merge_from(vault: &Vault, bundle: &Vault) -> Result<MergeReport, VaultError> 
                     )?;
                     let new_path = if taken > 0 { local_path.clone() } else { n.path.clone() };
                     dst.execute(
-                        "UPDATE notes SET path=?2, title=?3, body=?4, is_todo=?5, todo_due=?6, todo_completed=?7, source=?8, source_url=?9, created_time=?10, updated_time=?11, imported_from=?12, trashed=?13 WHERE id=?1",
+                        "UPDATE notes SET path=?2, title=?3, body=?4, is_todo=?5, todo_due=?6, todo_completed=?7, source=?8, source_url=?9, created_time=?10, updated_time=?11, imported_from=?12, trashed=?13, joplin_base=?14 WHERE id=?1",
                         params![n.id, new_path, n.title, n.body, n.is_todo, n.todo_due, n.todo_completed,
-                                n.source, n.source_url, n.created_time, n.updated_time, n.imported_from, n.trashed],
+                                n.source, n.source_url, n.created_time, n.updated_time, n.imported_from, n.trashed, n.joplin_base],
                     )?;
                     copy_versions(vault, src, &n.id)?;
                     search::update_note(vault, &n.id)?;

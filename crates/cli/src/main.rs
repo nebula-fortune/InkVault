@@ -482,7 +482,28 @@ fn run() -> Result<()> {
             let rep = import::import(&v, &db, &opts)?;
             println!("导入完成:");
             println!("  笔记本: {}", rep.folders);
-            println!("  笔记: {}（回收站跳过 {}，冲突 {}，待办 {}）", rep.notes, rep.notes_trashed_skipped, rep.conflicts, rep.todos);
+            println!(
+                "  笔记: {}（新增 {}，更新到 Joplin 版本 {}，两边都改了已合并 {}，无变化 {}；冲突副本 {}，待办 {}）",
+                rep.notes, rep.notes_added, rep.notes_updated, rep.notes_merged + rep.notes_conflicted, rep.notes_unchanged, rep.conflicts, rep.todos
+            );
+            if rep.notes_kept_local > 0 {
+                println!("  无法确定共同基点、按时间保留了墨匣内容: {}", rep.notes_kept_local);
+            }
+            if rep.notes_trashed > 0 {
+                println!("  Joplin 已删且墨匣没改 → 移入墨匣回收站: {}", rep.notes_trashed);
+            }
+            if rep.notes_trashed_kept > 0 {
+                println!("  Joplin 已删但墨匣改过 → 保留: {}", rep.notes_trashed_kept);
+            }
+            if rep.notes_trashed_skipped > 0 {
+                println!("  Joplin 回收站中未导入过的笔记（跳过）: {}", rep.notes_trashed_skipped);
+            }
+            if rep.duplicates_merged > 0 {
+                println!("  重复记录已合并（各副本的修改依次叠加成一条）: {}", rep.duplicates_merged);
+            }
+            if rep.notes_gone_from_source > 0 {
+                println!("  以前导入过、源库里已彻底删除（保持不动）: {}", rep.notes_gone_from_source);
+            }
             println!("  附件: {}（缺失 {}）", rep.resources, rep.resources_missing.len());
             for m in &rep.resources_missing {
                 println!("    缺失: {}", m);
@@ -490,9 +511,18 @@ fn run() -> Result<()> {
             println!("  链接: 笔记链接 {}，附件引用 {}", rep.note_links, rep.resource_links);
             println!("  修订暂存: {}（diff 原样保存）", rep.revisions);
             println!(
-                "  历史回放: {} 条版本（{} 条笔记完整，{} 条部分回放，{} 条未导入项跳过）",
+                "  历史回放: 新增 {} 条版本（{} 条笔记完整，{} 条部分回放，{} 条未导入项跳过）",
                 rep.history_versions, rep.history_notes, rep.history_partial, rep.history_skipped
             );
+            if rep.notes_conflicted > 0 {
+                println!(
+                    "  两边改了同一处：已像 git 一样用 <<<<<<< 墨匣 / ======= / >>>>>>> Joplin 标记保留双方，需要手动处理: {}",
+                    rep.notes_conflicted
+                );
+                for p in &rep.conflicted_paths {
+                    println!("    冲突: {}", p);
+                }
+            }
             println!("  版本快照: 回放后仍需要的笔记各 1 个（trigger=import）");
         }
         Cmd::CheckRevisions { db } => {

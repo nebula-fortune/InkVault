@@ -3,7 +3,31 @@ use serde::Serialize;
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct ImportReport {
     pub folders: usize,
+    /// 源库里仍活着的笔记中已对账入库的总数（新增 + 更新 + 合并 + 无变化）
     pub notes: usize,
+    /// 保管库里没有，本次新增
+    pub notes_added: usize,
+    /// Joplin 改了、墨匣没改 → 更新到 Joplin 的版本
+    pub notes_updated: usize,
+    /// 两边都改了、改的不是同一处 → 三路合并成新版本
+    pub notes_merged: usize,
+    /// 两边改了同一处 → 合并后带冲突标记，需要手动处理
+    pub notes_conflicted: usize,
+    /// 带冲突标记的笔记路径
+    pub conflicted_paths: Vec<String>,
+    /// Joplin 没改 → 无需改动
+    pub notes_unchanged: usize,
+    /// 无法确定共同基点的极旧数据：按时间取舍、保留了墨匣的内容
+    pub notes_kept_local: usize,
+    /// 之前导入过、Joplin 已删且墨匣没改 → 移入墨匣回收站
+    pub notes_trashed: usize,
+    /// Joplin 已删、但墨匣改过 → 保留（git 的 modify/delete 冲突）
+    pub notes_trashed_kept: usize,
+    /// 保管库里同一条 Joplin 笔记的多条记录（旧版重复导入的遗留），已合并为一条
+    pub duplicates_merged: usize,
+    /// 之前导入过、但源库里已彻底删除的笔记（保持不动）
+    pub notes_gone_from_source: usize,
+    /// Joplin 回收站里从未导入过的笔记，跳过
     pub notes_trashed_skipped: usize,
     pub conflicts: usize,
     pub todos: usize,
@@ -12,6 +36,7 @@ pub struct ImportReport {
     pub note_links: usize,
     pub resource_links: usize,
     pub revisions: usize,
+    /// 本次新写入的历史版本（已在历史里的不重复写）
     pub history_versions: i64,
     pub history_notes: i64,
     pub history_partial: usize,

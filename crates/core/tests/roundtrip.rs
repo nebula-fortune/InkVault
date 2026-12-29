@@ -520,3 +520,201 @@ fn sync_flow() {
     let hits = dtj_core::search::search(&v, "远端编辑", 5).unwrap();
     assert_eq!(hits.len(), 1);
 }
+
+/// 重复导入走 git 的路子：以共同基点看谁改了什么，修改在最新版本上依次叠加，不产生重复记录；
+/// 第三次导入完全幂等。
+#[test]
+fn reimport_merges_changes_like_git() {
+    let dir = TempDir::new().unwrap();
+    let (db, res_dir) = setup_joplin(&dir);
+    // 再加三条：n6 之后会在墨匣里改、又在 Joplin 里删；n8 两边各改一处（不相邻）；
+    // n3 换成多行正文，方便副本们做不相邻的修改
+    let n3_base = "冲突内容\n第二行\n第三行\n";
+    let n8_base = "L1\nL2\nL3\n";
+    {
+        let c = Connection::open(&db).unwrap();
+        c.execute("UPDATE notes SET body = ?1 WHERE id = 'n3'", [n3_base]).unwrap();
+        c.execute("INSERT INTO notes(id, parent_id, title, body, updated_time) VALUES ('n6', 'f1', '本地改过', '原始内容', 0)", []).unwrap();
+        c.execute("INSERT INTO notes(id, parent_id, title, body, updated_time) VALUES ('n8', 'f1', '两边都改', ?1, 0)", [n8_base]).unwrap();
+    }
+
+    let vault_path = dir.path().join("vault.dtj");
+    let (v, _) = Vault::create(&vault_path, "password123", false).unwrap();
+    let opts = ImportOptions { resources_dir: Some(res_dir.clone()), import_trashed: false };
+    let count = |sql: &str| -> i64 { v.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+    let scalar = |sql: &str, id: &str| -> String {
+        v.conn().query_row(sql, [id], |r| r.get(0)).unwrap()
+    };
+    let id_of = |imported: &str| -> String {
+        v.conn()
+            .query_row("SELECT id FROM notes WHERE imported_from = ?1", [imported], |r| r.get(0))
+            .unwrap()
+    };
+    let bodies = |id: &str| -> Vec<String> {
+        (1..=count(&format!("SELECT COUNT(*) FROM note_versions WHERE note_id = '{}'", id)))
+            .map(|s| versioning::version_body(&v, id, s).unwrap())
+            .collect()
+    };
+
+    // ---- 第一次导入：全部新增，基点 = Joplin 当时的正文 ----
+    let rep1 = import::import(&v, &db, &opts).unwrap();
+    assert_eq!(rep1.notes, 6);
+    assert_eq!(rep1.notes_added, 6);
+    assert_eq!(rep1.notes_trashed_skipped, 1); // n4 在 Joplin 回收站里，从未导入
+    assert_eq!(rep1.duplicates_merged, 0);
+    let n1 = id_of("n1");
+    let n2 = id_of(NOTE2_ID);
+    let n3 = id_of("n3");
+    let n5 = id_of("n5");
+    let n6 = id_of("n6");
+    let n8 = id_of("n8");
+    assert_eq!(scalar("SELECT joplin_base FROM notes WHERE id = ?1", &n8), n8_base);
+    assert_eq!(versioning::list_versions(&v, &n1).unwrap().len(), 3);
+
+    // ---- 模拟旧版重复导入留下的四条 n3：主记录 + 副本A（末尾追加）+ 副本B（开头插入、有自己的编辑版本）
+    //      + 副本C（没改过内容，但在墨匣回收站里）----
+    v.conn()
+        .execute(
+            "INSERT INTO notes(id, path, title, body, created_time, updated_time, imported_from, joplin_base) VALUES ('dup-a', '工作/项目A/__冲突副本/会议记录-冲突 (2).md', '会议记录-冲突', ?1, 0, 0, 'n3', ?2)",
+            params![format!("{}副本A追加", n3_base), n3_base],
+        )
+        .unwrap();
+    v.conn()
+        .execute(
+            "INSERT INTO notes(id, path, title, body, created_time, updated_time, imported_from, joplin_base) VALUES ('dup-b', '工作/项目A/__冲突副本/会议记录-冲突 (3).md', '会议记录-冲突', ?1, 0, 8000, 'n3', ?2)",
+            params![format!("副本B前置\n\n{}", n3_base), n3_base],
+        )
+        .unwrap();
+    versioning::snapshot(&v, "dup-b", "save", "保存").unwrap();
+    v.conn()
+        .execute(
+            "INSERT INTO notes(id, path, title, body, created_time, updated_time, imported_from, joplin_base) VALUES ('dup-c', '工作/项目A/__冲突副本/会议记录-冲突 (4).md', '会议记录-冲突', ?1, 0, 8500, 'n3', ?1)",
+            [n3_base],
+        )
+        .unwrap();
+    dtj_core::notes::delete_note(&v, "dup-c").unwrap(); // 删除会刷新 updated_time → 副本C 是最新的状态
+
+    // ---- 墨匣这边改了 n2、n6、n8 ----
+    dtj_core::notes::save_note(&v, &n2, "墨匣本地修改 localkw2").unwrap();
+    dtj_core::notes::save_note(&v, &n6, "本地改过的内容").unwrap();
+    dtj_core::notes::save_note(&v, &n8, "L1-墨匣\nL2\nL3\n").unwrap();
+    // 模拟老数据：把 n8 的基点置为未知（NULL），下次导入应从历史里的导入快照推导出来
+    v.conn().execute("UPDATE notes SET joplin_base = NULL WHERE id = ?1", [&n8]).unwrap();
+
+    // ---- Joplin 那边的变化 ----
+    let expected_final = format!("{}\n\n[附件](:/{})\n\n[另一篇](:/{})", REV_V1, RES_ID, NOTE2_ID);
+    let new_n1 = format!("{}\n\nfourthrevkw", expected_final);
+    {
+        let c = Connection::open(&db).unwrap();
+        // n1：正文追加一行 + 新修订（链末 = 新正文）
+        let p7 = serde_json::json!([{ "diffs": [[0, expected_final], [1, "\n\nfourthrevkw"]], "start1": 0, "start2": 0 }]).to_string();
+        c.execute("UPDATE notes SET body = ?1, updated_time = 7000 WHERE id = 'n1'", [&new_n1]).unwrap();
+        c.execute("INSERT INTO revisions(id, item_id, item_type, body_diff, item_updated_time) VALUES ('r7', 'n1', 1, ?1, 7000)", [&p7]).unwrap();
+        // n2：Joplin 也改了同一行 → 应判为冲突
+        c.execute("UPDATE notes SET body = 'Joplin 也改了', updated_time = 5000 WHERE id = ?1", [NOTE2_ID]).unwrap();
+        // n8：Joplin 改了第 3 行，和墨匣改的第 1 行不相邻 → 应自动合并
+        c.execute("UPDATE notes SET body = 'L1\nL2\nL3-Joplin\n', updated_time = 5100 WHERE id = 'n8'", []).unwrap();
+        // 笔记本「项目A」改名
+        c.execute("UPDATE folders SET title = '项目B' WHERE id = 'f2'", []).unwrap();
+        // n5 进 Joplin 回收站（updated_time 不变）
+        c.execute("UPDATE notes SET deleted_time = 9000 WHERE id = 'n5'", []).unwrap();
+        // n6 在 Joplin 里删除
+        c.execute("UPDATE notes SET deleted_time = 9000, updated_time = 9000 WHERE id = 'n6'", []).unwrap();
+        // n7 新增
+        c.execute("INSERT INTO notes(id, parent_id, title, body, updated_time) VALUES ('n7', 'f2', '新增笔记', 'Joplin 新增内容', 9500)", []).unwrap();
+    }
+
+    // ---- 第二次导入：对账 ----
+    let rep2 = import::import(&v, &db, &opts).unwrap();
+    assert_eq!(rep2.notes_added, 1); // n7
+    assert_eq!(rep2.notes_updated, 1); // n1：墨匣没改 → 更新到 Joplin 版本
+    assert_eq!(rep2.notes_merged, 1); // n8：两边各改一处 → 自动合并
+    assert_eq!(rep2.notes_conflicted, 1); // n2：两边改了同一行 → 冲突标记
+    assert_eq!(rep2.conflicted_paths, vec!["工作/随笔.md".to_string()]);
+    assert_eq!(rep2.notes_unchanged, 1); // n3
+    assert_eq!(rep2.notes_kept_local, 0);
+    assert_eq!(rep2.notes, 5);
+    assert_eq!(rep2.notes_trashed, 1); // n5：墨匣没改 → 跟着进回收站
+    assert_eq!(rep2.notes_trashed_kept, 1); // n6：墨匣改过 → 保留
+    assert_eq!(rep2.duplicates_merged, 3);
+    assert_eq!(rep2.history_versions, 1); // n1 只有第 4 个状态是新的
+    assert_eq!(rep2.revisions, 7);
+    assert_eq!(rep2.notes_gone_from_source, 0);
+
+    // 没有重复记录：n1 n2 n3 n5 n6 n7 n8
+    assert_eq!(count("SELECT COUNT(*) FROM notes"), 7);
+    assert_eq!(count("SELECT COUNT(*) FROM notes WHERE imported_from = 'n3'"), 1);
+    assert_eq!(count("SELECT COUNT(*) FROM notes WHERE id LIKE 'dup-%'"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM note_versions WHERE note_id LIKE 'dup-%'"), 0);
+
+    // n1：更新到 Joplin 的新正文 + 跟着笔记本改名挪位置；历史只多一个版本
+    assert_eq!(scalar("SELECT body FROM notes WHERE id = ?1", &n1), new_n1);
+    assert_eq!(scalar("SELECT path FROM notes WHERE id = ?1", &n1), "工作/项目B/会议记录.md");
+    assert_eq!(scalar("SELECT joplin_base FROM notes WHERE id = ?1", &n1), new_n1);
+    assert_eq!(versioning::list_versions(&v, &n1).unwrap().len(), 4);
+    assert_eq!(versioning::version_body(&v, &n1, 4).unwrap(), new_n1);
+
+    // n2：冲突 → 像 git 一样用标记把双方都留在正文里，基点推进到 Joplin 的版本
+    let n2_body = scalar("SELECT body FROM notes WHERE id = ?1", &n2);
+    assert!(n2_body.starts_with("<<<<<<< 墨匣\n"), "{n2_body:?}");
+    assert!(n2_body.contains("\n=======\n"), "{n2_body:?}");
+    assert!(n2_body.ends_with(">>>>>>> Joplin"), "{n2_body:?}");
+    assert!(n2_body.contains("墨匣本地修改 localkw2") && n2_body.contains("Joplin 也改了"));
+    assert_eq!(scalar("SELECT joplin_base FROM notes WHERE id = ?1", &n2), "Joplin 也改了");
+    let n2_versions = versioning::list_versions(&v, &n2).unwrap();
+    assert_eq!(n2_versions.len(), 3); // import + save + merge
+    assert_eq!(n2_versions[2].trigger_kind, "merge");
+    assert!(n2_versions[2].name.contains("冲突标记"));
+
+    // n8：墨匣改的第 1 行 + Joplin 改的第 3 行 自动合成新版本（基点是从历史推导出来的）
+    assert_eq!(scalar("SELECT body FROM notes WHERE id = ?1", &n8), "L1-墨匣\nL2\nL3-Joplin\n");
+    assert_eq!(scalar("SELECT joplin_base FROM notes WHERE id = ?1", &n8), "L1\nL2\nL3-Joplin\n");
+    let n8_versions = versioning::list_versions(&v, &n8).unwrap();
+    assert_eq!(n8_versions.len(), 3); // import + save + merge
+    assert_eq!(n8_versions[2].trigger_kind, "merge");
+    assert_eq!(n8_versions[2].name, "合并 Joplin 修改");
+
+    // n5：进了墨匣回收站（可恢复）；n6：墨匣改过，Joplin 的删除不生效
+    assert_eq!(count(&format!("SELECT trashed FROM notes WHERE id = '{}'", n5)), 1);
+    assert_eq!(scalar("SELECT path FROM notes WHERE id = ?1", &n5), ".__trash/工作/救回笔记.md");
+    assert_eq!(count(&format!("SELECT trashed FROM notes WHERE id = '{}'", n6)), 0);
+    assert_eq!(scalar("SELECT body FROM notes WHERE id = ?1", &n6), "本地改过的内容");
+
+    // n3：四条合成一条（保留最早那条的 id）：副本A 的追加和副本B 的前置依次叠加成新正文，
+    //     回收站状态以最新的副本C 为准，目录跟着改名
+    assert_eq!(id_of("n3"), n3);
+    let n3_body = scalar("SELECT body FROM notes WHERE id = ?1", &n3);
+    assert!(!n3_body.contains("<<<<<<<"), "{n3_body:?}");
+    assert!(n3_body.starts_with("副本B前置\n\n"), "{n3_body:?}");
+    assert!(n3_body.ends_with("第三行\n副本A追加"), "{n3_body:?}");
+    assert_eq!(count(&format!("SELECT trashed FROM notes WHERE id = '{}'", n3)), 1);
+    assert_eq!(scalar("SELECT path FROM notes WHERE id = ?1", &n3), ".__trash/工作/项目B/__冲突副本/会议记录-冲突.md");
+    let n3_bodies = bodies(&n3);
+    assert!(n3_bodies.contains(&n3_base.to_string()));
+    assert!(n3_bodies.contains(&format!("{}副本A追加", n3_base)));
+    assert_eq!(n3_bodies.len(), 4);
+
+    // n7 新增
+    assert_eq!(scalar("SELECT path FROM notes WHERE id = ?1", &id_of("n7")), "工作/项目B/新增笔记.md");
+
+    // 搜索索引跟着更新
+    assert_eq!(search::search(&v, "fourthrevkw", 5).unwrap().len(), 1);
+    assert_eq!(search::search(&v, "localkw2", 5).unwrap().len(), 1);
+
+    // ---- 第三次导入（没有任何变化）：完全幂等 ----
+    let versions_before = count("SELECT COUNT(*) FROM note_versions");
+    let rep3 = import::import(&v, &db, &opts).unwrap();
+    assert_eq!(rep3.notes, 5);
+    assert_eq!(rep3.notes_added, 0);
+    assert_eq!(rep3.notes_updated, 0);
+    assert_eq!(rep3.notes_merged, 0);
+    assert_eq!(rep3.notes_conflicted, 0);
+    assert_eq!(rep3.notes_kept_local, 0);
+    assert_eq!(rep3.notes_unchanged, 5); // n1、n2、n3、n7、n8
+    assert_eq!(rep3.notes_trashed, 0);
+    assert_eq!(rep3.notes_trashed_kept, 1); // n6 仍是「Joplin 已删、墨匣改过」的状态
+    assert_eq!(rep3.duplicates_merged, 0);
+    assert_eq!(rep3.history_versions, 0);
+    assert_eq!(count("SELECT COUNT(*) FROM notes"), 7);
+    assert_eq!(count("SELECT COUNT(*) FROM note_versions"), versions_before);
+}

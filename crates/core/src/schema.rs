@@ -3,7 +3,7 @@ use rusqlite::{params, Connection};
 use crate::crypto;
 use crate::error::VaultError;
 
-pub const SCHEMA_VERSION: &str = "2";
+pub const SCHEMA_VERSION: &str = "3";
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS notes (
     created_time INTEGER NOT NULL DEFAULT 0,
     updated_time INTEGER NOT NULL DEFAULT 0,
     imported_from TEXT NOT NULL DEFAULT '',
-    trashed INTEGER NOT NULL DEFAULT 0
+    trashed INTEGER NOT NULL DEFAULT 0,
+    joplin_base TEXT
 );
 CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS resources_meta (
@@ -88,16 +89,17 @@ pub fn migrate(conn: &Connection) -> Result<(), VaultError> {
         .query_row("SELECT value FROM meta WHERE key = 'vault.format'", [], |r| r.get(0))
         .unwrap_or_else(|_| "1".to_string());
     let fmt: u32 = fmt.parse().unwrap_or(1);
-    if fmt >= 2 {
+    if fmt >= 3 {
         return Ok(());
     }
     // v1 → v2：notes 增加 trashed 列（软删除）
-    let r = conn.execute_batch("ALTER TABLE notes ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0;");
-    if let Err(e) = r {
-        let msg = e.to_string();
-        if !msg.contains("duplicate column") {
-            return Err(VaultError::Other(format!("schema 迁移失败: {}", msg)));
-        }
+    if fmt < 2 {
+        add_column(conn, "ALTER TABLE notes ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    // v2 → v3：notes 增加 joplin_base 列（最近一次对账时 Joplin 的正文 = 三路合并的基点；
+    // NULL = 未知，导入时从历史推导后写回）
+    if fmt < 3 {
+        add_column(conn, "ALTER TABLE notes ADD COLUMN joplin_base TEXT;")?;
     }
     conn.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES ('vault.format', ?1)",
@@ -106,13 +108,24 @@ pub fn migrate(conn: &Connection) -> Result<(), VaultError> {
     Ok(())
 }
 
+/// 加一列；列已存在（上次迁移中断后重跑）视为成功
+fn add_column(conn: &Connection, sql: &str) -> Result<(), VaultError> {
+    if let Err(e) = conn.execute_batch(sql) {
+        let msg = e.to_string();
+        if !msg.contains("duplicate column") {
+            return Err(VaultError::Other(format!("schema 迁移失败: {}", msg)));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 模拟 v1 旧库：无 trashed 列、meta 格式=1，迁移后应补上列并升到 v2
+    /// 模拟 v1 旧库：无 trashed/joplin_base 列、meta 格式=1，迁移后应补上两列并升到 v3
     #[test]
-    fn migrate_v1_to_v2() {
+    fn migrate_v1_to_v3() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             r#"
@@ -125,14 +138,41 @@ mod tests {
         .unwrap();
         migrate(&conn).unwrap();
         let cnt: i64 = conn
-            .query_row("SELECT COUNT(*) FROM notes WHERE trashed = 0", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM notes WHERE trashed = 0 AND joplin_base IS NULL",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(cnt, 1);
         let fmt: String = conn
             .query_row("SELECT value FROM meta WHERE key = 'vault.format'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(fmt, "2");
+        assert_eq!(fmt, "3");
         // 幂等
         migrate(&conn).unwrap();
+    }
+
+    /// v2 库（已有 trashed）只补 joplin_base
+    #[test]
+    fn migrate_v2_to_v3() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE notes (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, title TEXT, trashed INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO meta(key, value) VALUES ('vault.format', '2');
+            INSERT INTO notes(id, path, title, trashed) VALUES ('n1', 'x.md', 'v2 笔记', 1);
+            "#,
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let trashed: i64 =
+            conn.query_row("SELECT trashed FROM notes WHERE id = 'n1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(trashed, 1);
+        let fmt: String = conn
+            .query_row("SELECT value FROM meta WHERE key = 'vault.format'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fmt, "3");
     }
 }
