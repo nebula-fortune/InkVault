@@ -112,7 +112,7 @@
   <div id="clone-overlay" class="overlay hidden">
     <div class="overlay-card wide">
       <h3>从同步目标建库</h3>
-      <p class="muted small">新设备第一次用：填和别的设备一样的同步目标，墨匣会下载最新的同步包、在本机展开成保管库。主密码就是它在别的设备上用的那个。</p>
+      <p class="muted small">新设备第一次用：填和别的设备一样的同步目标，墨匣会下载最新的同步包、在本机展开成保管库。</p>
       <label>同步目标类型</label>
       <select id="clone-kind">
         <option value="filesystem">文件夹</option>
@@ -125,10 +125,16 @@
       <div id="clone-webdav-fields" class="hidden">
         <label>WebDAV 目录地址</label>
         <input id="clone-url" type="text" placeholder="https://example.com/remote.php/dav/files/me/inkvault" />
-        <label>用户名</label>
-        <input id="clone-user" type="text" autocomplete="off" />
-        <label>密码 / 应用密码（只会存进建好的加密保管库）</label>
-        <input id="clone-password" type="password" autocomplete="new-password" />
+        <div class="grid2">
+          <div>
+            <label>用户名</label>
+            <input id="clone-user" type="text" autocomplete="off" />
+          </div>
+          <div>
+            <label title="只会存进建好的加密保管库，受主密码保护">密码 / 应用密码</label>
+            <input id="clone-password" type="password" autocomplete="new-password" />
+          </div>
+        </div>
       </div>
       <div class="row tight">
         <button id="btn-clone-list" class="ghost">查看目标上的保管库</button>
@@ -142,12 +148,11 @@
           <input id="clone-new-path" type="text" placeholder="例如 ~/notes.dtj" />
         </div>
         <div>
-          <label title="出现在冲突标记里，用来分辨是哪台设备改的">本设备名（留空 = 主机名）</label>
-          <input id="clone-device" type="text" placeholder="默认取主机名" />
+          <label title="同步包只认它">主密码（和别的设备一样）</label>
+          <input id="clone-vault-password" type="password" autocomplete="current-password" />
         </div>
       </div>
-      <label>主密码（和别的设备上一样的）</label>
-      <input id="clone-vault-password" type="password" autocomplete="current-password" />
+      <p class="hint">设备名默认用本机主机名（之后可在「同步设置」里改）。</p>
       <div id="clone-error" class="error"></div>
       <div class="row">
         <button id="btn-clone-cancel" class="ghost">取消</button>

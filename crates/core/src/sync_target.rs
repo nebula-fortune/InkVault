@@ -422,6 +422,15 @@ mod tests {
         assert_eq!(names, vec!["inkvault-abc", "sync-1700000000000-pc.dtjsync", "sync-1700000000001-手机.dtjsync"]);
     }
 
+    /// WsgiDAV 4.4（真实服务器，用 ns0: 前缀、response 里带一大段 propstat）返回的样子
+    #[test]
+    fn propfind_hrefs_wsgidav_shape() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8" ?>
+<ns0:multistatus xmlns:ns0="DAV:"><ns0:response><ns0:href>/dav/inkvault-abc/</ns0:href><ns0:propstat><ns0:prop><ns0:resourcetype><ns0:collection /></ns0:resourcetype><ns0:creationdate>2026-12-29T11:55:29Z</ns0:creationdate><ns0:quota-used-bytes>42577920</ns0:quota-used-bytes><ns0:getlastmodified>Tue, 29 Dec 2026 11:55:29 GMT</ns0:getlastmodified><ns0:displayname>dav-root</ns0:displayname></ns0:prop><ns0:status>HTTP/1.1 200 OK</ns0:status></ns0:propstat></ns0:response><ns0:response><ns0:href>/dav/inkvault-abc/sync-1798545737421-phone-e326.dtjsync</ns0:href><ns0:propstat><ns0:prop><ns0:resourcetype /><ns0:getcontentlength>115002</ns0:getcontentlength></ns0:prop><ns0:status>HTTP/1.1 200 OK</ns0:status></ns0:propstat><ns0:propstat><ns0:prop><ns0:quota-available-bytes /></ns0:prop><ns0:status>HTTP/1.1 404 Not Found</ns0:status></ns0:propstat></ns0:response></ns0:multistatus>"#;
+        let names = parse_propfind_hrefs(xml);
+        assert_eq!(names, vec!["inkvault-abc", "sync-1798545737421-phone-e326.dtjsync"]);
+    }
+
     #[test]
     fn propfind_entries_mark_dirs() {
         let xml = r#"<D:multistatus xmlns:D="DAV:">

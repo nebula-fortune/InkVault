@@ -616,6 +616,13 @@ fn webdav_target_roundtrip() {
     let err = sync_target::test_connection(&missing).unwrap_err().to_string();
     assert!(err.contains("上级目录不存在") || err.contains("409"), "{err}");
 
+    // 新设备建库：通过 WebDAV 列出目标上的保管库；认证失败时给出能看懂的错误
+    let vaults = sync::list_vaults_on_target(&cfg).unwrap();
+    assert_eq!(vaults.len(), 1);
+    assert_eq!(vaults[0].bundles, state.lock().unwrap().files.len());
+    let err = sync::list_vaults_on_target(&bad).unwrap_err().to_string();
+    assert!(err.contains("认证失败"), "{err}");
+
     // 存进库里的目标配置带密码（受主密码保护），描述里不显示
     assert_eq!(sync::get_target(&a).unwrap(), Some(cfg.clone()));
     assert!(!cfg.describe().contains("s3cret"));

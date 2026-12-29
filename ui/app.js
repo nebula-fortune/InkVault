@@ -77,7 +77,7 @@ function openClone() {
   ['clone-error', 'clone-list-result'].forEach((id) => { $(id).textContent = ''; });
   $('clone-password').value = '';
   $('clone-vault-password').value = '';
-  $('clone-device').value = $('clone-user').value = $('clone-url').value = '';
+  $('clone-user').value = $('clone-url').value = '';
   $('clone-path').value = '';
   $('clone-kind').value = 'filesystem';
   cloneKindChanged();
@@ -121,7 +121,7 @@ async function listCloneVaults() {
     } else if (many) {
       out.textContent = `目标上有 ${cloneVaults.length} 个保管库，请选择一个`;
     } else {
-      out.textContent = `找到保管库 ${cloneVaults[0].id}（${cloneVaults[0].bundles} 个同步包）`;
+      out.textContent = `找到保管库 ${cloneVaults[0].id.slice(0, 8)}…（${cloneVaults[0].bundles} 个同步包）`;
     }
     return cloneVaults;
   } catch (e) {
@@ -149,7 +149,7 @@ async function doClone() {
   btn.textContent = '建库中…（下载并展开同步包）';
   try {
     const r = await invoke('sync_clone', {
-      ...f, vaultId, newPath, vaultPassword, device: $('clone-device').value.trim() || null,
+      ...f, vaultId, newPath, vaultPassword, device: null,
     });
     $('clone-vault-password').value = '';
     $('clone-password').value = '';
