@@ -89,10 +89,24 @@ fn open_and_store(state: &AppState, vault: Vault, path: &str) -> Result<serde_js
     Ok(s)
 }
 
+/// `~/…` 展开成用户目录（解锁屏和建库表单里可以直接写 ~）
+fn expand_home(p: &str) -> PathBuf {
+    let s = p.trim();
+    if let Some(rest) = s.strip_prefix('~') {
+        if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+            if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+                return PathBuf::from(home).join(rest.trim_start_matches(['/', '\\']));
+            }
+        }
+    }
+    PathBuf::from(s)
+}
+
 #[tauri::command]
 fn open_vault(app: AppHandle, state: State<AppState>, path: String, password: String) -> Result<serde_json::Value, String> {
-    let vault = Vault::open(&PathBuf::from(&path), &password).map_err(|e| e.to_string())?;
-    let r = open_and_store(&state, vault, &path);
+    let path = expand_home(&path);
+    let vault = Vault::open(&path, &password).map_err(|e| e.to_string())?;
+    let r = open_and_store(&state, vault, &path.to_string_lossy());
     // 解锁后先同步一次（配了目标才会真的跑）
     spawn_sync(&app);
     r
@@ -100,8 +114,9 @@ fn open_vault(app: AppHandle, state: State<AppState>, path: String, password: St
 
 #[tauri::command]
 fn open_vault_recovery(app: AppHandle, state: State<AppState>, path: String, recovery: String) -> Result<serde_json::Value, String> {
-    let vault = Vault::open_with_recovery(&PathBuf::from(&path), &recovery).map_err(|e| e.to_string())?;
-    let r = open_and_store(&state, vault, &path);
+    let path = expand_home(&path);
+    let vault = Vault::open_with_recovery(&path, &recovery).map_err(|e| e.to_string())?;
+    let r = open_and_store(&state, vault, &path.to_string_lossy());
     spawn_sync(&app);
     r
 }
@@ -700,6 +715,95 @@ async fn sync_test_target(
     })
 }
 
+/// 按表单拼目标配置。还没解锁时用：没有已保存的密码可以沿用，WebDAV 必须把密码填全
+fn target_from_form(
+    kind: &str,
+    path: Option<String>,
+    url: Option<String>,
+    user: Option<String>,
+    password: Option<String>,
+) -> Result<TargetConfig, String> {
+    let cfg = match kind {
+        "filesystem" => TargetConfig::Filesystem { path: expand_home(&path.unwrap_or_default()) },
+        "webdav" => TargetConfig::Webdav {
+            url: url.unwrap_or_default().trim().to_string(),
+            user: user.unwrap_or_default().trim().to_string(),
+            password: password.unwrap_or_default(),
+        },
+        _ => return Err("未知的目标类型".into()),
+    };
+    cfg.normalized().map_err(|e| e.to_string())
+}
+
+/// 新设备建库第一步：目标上有哪些保管库（`inkvault-<id>` 子目录）
+#[tauri::command]
+async fn sync_list_vaults(
+    kind: String,
+    path: Option<String>,
+    url: Option<String>,
+    user: Option<String>,
+    password: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let cfg = target_from_form(&kind, path, url, user, password)?;
+    let r = tauri::async_runtime::spawn_blocking(move || dtj_core::sync::list_vaults_on_target(&cfg))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(match r {
+        Ok(vaults) => serde_json::json!({ "ok": true, "vaults": vaults, "message": String::new() }),
+        Err(e) => serde_json::json!({ "ok": false, "vaults": [], "message": e.to_string() }),
+    })
+}
+
+/// 新设备建库：从目标上最新的同步包在本机展开成一个保管库，直接解锁。
+/// 主密码就是那个保管库在别的设备上用的主密码（同步包只认它）；目标配置随包写入，解锁后自动同步
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // 表单字段逐个传
+async fn sync_clone(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    kind: String,
+    path: Option<String>,
+    url: Option<String>,
+    user: Option<String>,
+    password: Option<String>,
+    vault_id: Option<String>,
+    new_path: String,
+    vault_password: String,
+    device: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let cfg = target_from_form(&kind, path, url, user, password)?;
+    let new_path = expand_home(&new_path);
+    if new_path.as_os_str().is_empty() {
+        return Err("请填写新保管库文件的位置".into());
+    }
+    let vault_id = vault_id.filter(|s| !s.trim().is_empty());
+    let device = device.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+    let path_str = new_path.display().to_string();
+    let started = Instant::now();
+    let (vault, st) = tauri::async_runtime::spawn_blocking(move || {
+        let (v, st) =
+            dtj_core::sync::clone_from_target_opened(&cfg, &new_path, &vault_password, vault_id.as_deref())?;
+        if let Some(d) = device.as_deref() {
+            dtj_core::sync::set_device_name(&v, d)?;
+        }
+        Ok::<_, VaultError>((v, st))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    let summary = open_and_store(&state, vault, &path_str)?;
+    // 和解锁一样：进来先同步一次
+    spawn_sync(&app);
+    Ok(serde_json::json!({
+        "path": path_str,
+        "notes": st.notes,
+        "versions": st.versions,
+        "blobs": st.blobs,
+        "elapsedMs": started.elapsed().as_millis() as u64,
+        "summary": summary,
+    }))
+}
+
 /// 冲突块采用某一边（side 0 = `<<<<<<<` 那边，1 = `>>>>>>>` 那边；block 省略 = 所有块）。
 /// 像普通保存一样生成新版本；之后的自动同步会把它推给其他设备，其他设备上的标记随之消失。
 #[tauri::command]
@@ -924,6 +1028,8 @@ fn main() {
             sync_set_target,
             sync_clear_target,
             sync_test_target,
+            sync_list_vaults,
+            sync_clone,
             sync_run,
             sync_resolve_conflict
         ])
@@ -1010,5 +1116,14 @@ mod tests {
         // 设备名里的特殊字符要转义
         let html = render_body("<<<<<<< a<b\nx\n=======\ny\n>>>>>>> c\n");
         assert!(html.contains("data-device=\"a&lt;b\">a&lt;b</span>"), "{html}");
+    }
+
+    #[test]
+    fn expand_home_handles_tilde_prefixes() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/u".to_string());
+        assert_eq!(expand_home("~/notes.dtj"), PathBuf::from(&home).join("notes.dtj"));
+        assert_eq!(expand_home("  ~  "), PathBuf::from(&home));
+        assert_eq!(expand_home("~foo/notes.dtj"), PathBuf::from("~foo/notes.dtj"), "没有斜杠的 ~ 不展开");
+        assert_eq!(expand_home("/etc/x.dtj"), PathBuf::from("/etc/x.dtj"));
     }
 }

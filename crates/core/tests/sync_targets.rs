@@ -324,6 +324,39 @@ fn offline_concurrent_pushes_converge() {
     assert_eq!(body_of(&b, "工作/A离线新增.md"), "from A");
 }
 
+/// 新设备建库（GUI 解锁界面的「从同步目标建库」）：能列出目标上的保管库；文件夹不存在明确报错；
+/// 克隆出来的库用自己的设备名，不沿用包里带来的对方设备名
+#[test]
+fn clone_lists_vaults_and_uses_local_device_name() {
+    let dir = TempDir::new().unwrap();
+    let (a, cfg, _vault_dir, _) = device_a(&dir, "phone");
+    sync::run(&a).unwrap();
+    let id = sync::vault_id(&a).unwrap();
+    let found = sync::list_vaults_on_target(&cfg).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].id.as_str(), found[0].bundles), (id.as_str(), 1));
+    let missing = TargetConfig::Filesystem { path: dir.path().join("不存在的目录") };
+    let err = sync::list_vaults_on_target(&missing).unwrap_err().to_string();
+    assert!(err.contains("文件夹不存在"), "{err}");
+
+    let new_path = dir.path().join("c.dtj");
+    let (c, st) = sync::clone_from_target_opened(&cfg, &new_path, PW, Some(&id)).unwrap();
+    assert_eq!(st.notes, 2);
+    let local = sync::device_name_of(&c).unwrap();
+    let expected = std::env::var("INKVAULT_DEVICE")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .unwrap_or_else(|_| gethostname::gethostname().to_string_lossy().into_owned());
+    let expected: String = expected.chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_').take(32).collect();
+    assert_eq!(local, if expected.is_empty() { "device".to_string() } else { expected });
+    assert_ne!(local, "phone", "不能沿用包里对方设备的名字");
+    assert_eq!(sync::get_target(&c).unwrap(), Some(cfg.clone()));
+    drop(c);
+    // 旧接口仍然可用（CLI 在用）
+    let again = sync::clone_from_target(&cfg, &dir.path().join("d.dtj"), PW, None).unwrap();
+    assert_eq!(again.1.notes, 2);
+}
+
 /// 删除和恢复也随状态同步：A 删 → B 看到回收站；B 恢复 → A 回来
 #[test]
 fn trash_and_restore_sync_as_state() {

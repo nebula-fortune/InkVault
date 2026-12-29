@@ -43,10 +43,127 @@ async function openVault(useRecovery) {
       : await invoke('open_vault', { path, password: secret });
     $('vault-password').value = '';
     showMain();
-    $('status').textContent = `笔记 ${summary.notes} · 版本 ${summary.versions}`;
+    setStatus(`笔记 ${summary.notes} · 版本 ${summary.versions}`);
     await loadNotes();
   } catch (e) {
     $('unlock-error').textContent = String(e);
+  }
+}
+
+/* 新设备：从同步目标建库（解锁界面的入口）。先看目标上有哪些保管库，再下载最新同步包在本机展开 */
+let cloneVaults = null; // null = 还没列过
+
+function cloneForm() {
+  const kind = $('clone-kind').value;
+  const f = {
+    kind,
+    path: $('clone-path').value.trim() || null,
+    url: $('clone-url').value.trim() || null,
+    user: $('clone-user').value.trim() || null,
+    password: $('clone-password').value || null,
+  };
+  if (kind === 'filesystem') { f.url = null; f.user = null; f.password = null; }
+  return f;
+}
+
+function cloneKindChanged() {
+  const webdav = $('clone-kind').value === 'webdav';
+  $('clone-fs-fields').classList.toggle('hidden', webdav);
+  $('clone-webdav-fields').classList.toggle('hidden', !webdav);
+  cloneVaults = null; // 换了目标类型，之前列出的不算
+}
+
+function openClone() {
+  ['clone-error', 'clone-list-result'].forEach((id) => { $(id).textContent = ''; });
+  $('clone-password').value = '';
+  $('clone-vault-password').value = '';
+  $('clone-device').value = $('clone-user').value = $('clone-url').value = '';
+  $('clone-path').value = '';
+  $('clone-kind').value = 'filesystem';
+  cloneKindChanged();
+  // 解锁框里已经填了路径就沿用它，否则给个默认位置
+  $('clone-new-path').value = $('vault-path').value.trim() || '~/notes.dtj';
+  $('clone-overlay').classList.remove('hidden');
+}
+
+async function listCloneVaults() {
+  const f = cloneForm();
+  const out = $('clone-list-result');
+  if (f.kind === 'filesystem' && !f.path) { out.textContent = '请先填写文件夹路径'; return null; }
+  if (f.kind === 'webdav' && !f.url) { out.textContent = '请先填写 WebDAV 地址'; return null; }
+  out.textContent = '正在查看…';
+  out.style.color = 'var(--muted)';
+  try {
+    const r = await invoke('sync_list_vaults', f);
+    if (!r.ok) {
+      cloneVaults = null;
+      $('clone-vault').classList.add('hidden');
+      $('clone-vault-label').classList.add('hidden');
+      out.textContent = r.message;
+      out.style.color = 'var(--danger)';
+      return null;
+    }
+    cloneVaults = r.vaults || [];
+    const sel = $('clone-vault');
+    sel.innerHTML = '';
+    for (const v of cloneVaults) {
+      const o = document.createElement('option');
+      o.value = v.id;
+      o.textContent = `${v.id}（${v.bundles} 个同步包）`;
+      sel.appendChild(o);
+    }
+    const many = cloneVaults.length > 1;
+    sel.classList.toggle('hidden', !many);
+    $('clone-vault-label').classList.toggle('hidden', !many);
+    if (!cloneVaults.length) {
+      out.textContent = '目标里还没有墨匣同步数据：先在一台已有数据的设备上配好同步目标并同步一次';
+      out.style.color = 'var(--danger)';
+    } else if (many) {
+      out.textContent = `目标上有 ${cloneVaults.length} 个保管库，请选择一个`;
+    } else {
+      out.textContent = `找到保管库 ${cloneVaults[0].id}（${cloneVaults[0].bundles} 个同步包）`;
+    }
+    return cloneVaults;
+  } catch (e) {
+    cloneVaults = null;
+    out.textContent = String(e);
+    out.style.color = 'var(--danger)';
+    return null;
+  }
+}
+
+async function doClone() {
+  $('clone-error').textContent = '';
+  const f = cloneForm();
+  const newPath = $('clone-new-path').value.trim();
+  const vaultPassword = $('clone-vault-password').value;
+  if (f.kind === 'filesystem' && !f.path) { $('clone-error').textContent = '请填写同步目标的文件夹路径'; return; }
+  if (f.kind === 'webdav' && !f.url) { $('clone-error').textContent = '请填写 WebDAV 地址'; return; }
+  if (!newPath) { $('clone-error').textContent = '请填写新保管库文件的位置'; return; }
+  if (!vaultPassword) { $('clone-error').textContent = '请填写主密码（别的设备上用的那个）'; return; }
+  if (cloneVaults === null && !(await listCloneVaults())) return;
+  if (!cloneVaults.length) { $('clone-error').textContent = '目标里还没有墨匣同步数据，建不了库'; return; }
+  const vaultId = cloneVaults.length > 1 ? $('clone-vault').value : cloneVaults[0].id;
+  const btn = $('btn-clone-go');
+  btn.disabled = true;
+  btn.textContent = '建库中…（下载并展开同步包）';
+  try {
+    const r = await invoke('sync_clone', {
+      ...f, vaultId, newPath, vaultPassword, device: $('clone-device').value.trim() || null,
+    });
+    $('clone-vault-password').value = '';
+    $('clone-password').value = '';
+    $('clone-overlay').classList.add('hidden');
+    $('vault-path').value = r.path;
+    $('vault-password').value = '';
+    showMain();
+    setStatus(`已从同步目标建库：笔记 ${r.summary.notes} · 版本 ${r.summary.versions} · 用时 ${(r.elapsedMs / 1000).toFixed(1)} 秒`);
+    await loadNotes();
+  } catch (e) {
+    $('clone-error').textContent = String(e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '建库并解锁';
   }
 }
 
@@ -58,7 +175,8 @@ async function loadNotes() {
   refreshConflictBar();
 }
 
-/* 冲突提示条：同步时两边改了同一处的笔记，列出路径、点击打开 */
+/* 冲突提示条：同步时两边改了同一处的笔记，列出路径、点击打开。
+   打开停在阅读视图：冲突块在那里分栏显示、每栏有「✓ 采用这边」；要手改标记再点编辑 */
 let pendingConflicts = [];
 let localDevice = '';
 async function refreshConflictBar() {
@@ -77,7 +195,7 @@ async function refreshConflictBar() {
     const a = document.createElement('span');
     a.className = 'cpath';
     a.textContent = p;
-    a.onclick = () => { exitEdit(); openNote(p).then(enterEdit); };
+    a.onclick = () => { exitEdit(); openNote(p); };
     bar.appendChild(a);
   }
   bar.classList.remove('hidden');
@@ -610,6 +728,15 @@ $('btn-lock').onclick = async () => {
 };
 $('btn-open').onclick = () => openVault(false);
 $('btn-recover-mode').onclick = () => openVault(true);
+$('btn-clone-mode').onclick = openClone;
+$('btn-clone-cancel').onclick = () => $('clone-overlay').classList.add('hidden');
+$('btn-clone-go').onclick = doClone;
+$('btn-clone-list').onclick = listCloneVaults;
+$('clone-kind').onchange = cloneKindChanged;
+// 目标改了，之前列出的保管库就不算数了
+['clone-path', 'clone-url', 'clone-user', 'clone-password'].forEach((id) => {
+  $(id).addEventListener('input', () => { cloneVaults = null; $('clone-list-result').textContent = ''; });
+});
 $('vault-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') openVault(false); });
 $('btn-edit').onclick = enterEdit;
 $('btn-save').onclick = saveEdit;

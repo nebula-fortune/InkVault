@@ -125,9 +125,13 @@ fn device_name(vault: &Vault) -> Result<String, VaultError> {
     if let Some(d) = meta_get(vault.conn(), META_DEVICE) {
         return Ok(d);
     }
+    // 桌面启动的 GUI 进程里往往没有 HOSTNAME 这个环境变量，所以最后问系统
     let raw = std::env::var("INKVAULT_DEVICE")
         .or_else(|_| std::env::var("HOSTNAME"))
         .or_else(|_| std::env::var("COMPUTERNAME"))
+        .or_else(|_| -> Result<String, std::env::VarError> {
+            Ok(gethostname::gethostname().to_string_lossy().into_owned())
+        })
         .unwrap_or_else(|_| "device".to_string());
     let name: String = raw.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(32).collect();
     let name = if name.is_empty() { "device".to_string() } else { name };
@@ -1131,6 +1135,35 @@ pub fn run_with<A: VaultAccess>(access: &A, progress: &mut dyn FnMut(Stage)) -> 
 
 // ---------------------------------------------------------------- 新设备克隆
 
+/// 目标根目录下的一个保管库（新设备建库时列出来选）
+#[derive(Debug, Clone, Serialize)]
+pub struct VaultOnTarget {
+    pub id: String,
+    /// 这个保管库目录里现有的同步包数
+    pub bundles: usize,
+}
+
+/// 目标上现有的保管库（`inkvault-<id>` 子目录），按 id 排序。只读，不创建任何目录。
+pub fn list_vaults_on_target(cfg: &TargetConfig) -> Result<Vec<VaultOnTarget>, VaultError> {
+    let cfg = cfg.normalized()?;
+    if let TargetConfig::Filesystem { path } = &cfg {
+        if !path.is_dir() {
+            return Err(VaultError::Other(format!("文件夹不存在: {}", path.display())));
+        }
+    }
+    let root = sync_target::open_root(&cfg)?;
+    let mut dirs: Vec<String> =
+        root.list_dirs()?.into_iter().filter(|d| d.starts_with("inkvault-")).collect();
+    dirs.sort();
+    let mut out = Vec::new();
+    for d in dirs {
+        let id = d.trim_start_matches("inkvault-").to_string();
+        let bundles = sync_target::open_vault_dir(&cfg, &id).and_then(|t| t.list()).map(|v| v.len()).unwrap_or(0);
+        out.push(VaultOnTarget { id, bundles });
+    }
+    Ok(out)
+}
+
 /// 新设备：从目标上最新的同步包建一个本地保管库，并把目标配置写进去。
 /// 目标上有多个保管库目录时要指定 vault_id。
 pub fn clone_from_target(
@@ -1139,6 +1172,19 @@ pub fn clone_from_target(
     password: &str,
     vault_id: Option<&str>,
 ) -> Result<(PathBuf, BundleStats), VaultError> {
+    let (_, st) = clone_from_target_opened(cfg, new_path, password, vault_id)?;
+    Ok((new_path.to_path_buf(), st))
+}
+
+/// [`clone_from_target`]，返回建好并打开的保管库（省得调用方再解一次密码）。
+/// 设备名不沿用包里带来的（那是对方设备的）：这台设备默认用自己的主机名，
+/// 之后可用 [`set_device_name`] 改。
+pub fn clone_from_target_opened(
+    cfg: &TargetConfig,
+    new_path: &Path,
+    password: &str,
+    vault_id: Option<&str>,
+) -> Result<(Vault, BundleStats), VaultError> {
     let root = sync_target::open_root(cfg)?;
     root.ensure_dir()?;
     let dir = match vault_id {
@@ -1177,7 +1223,8 @@ pub fn clone_from_target(
         meta_set(v.conn(), META_PUSHED_FP, &fp)?;
     }
     set_target(&v, cfg)?;
-    Ok((new_path.to_path_buf(), st))
+    v.conn().execute("DELETE FROM meta WHERE key = ?1", [META_DEVICE])?;
+    Ok((v, st))
 }
 
 #[cfg(test)]

@@ -54,7 +54,8 @@ body = f"""墨匣 InkVault v{ver}
 安装（amd64）：
 - deb：`sudo dpkg -i InkVault_{ver}_amd64.deb`
 - AppImage：`chmod +x InkVault_{ver}_amd64.AppImage && ./InkVault_{ver}_amd64.AppImage`
-- 便携 CLI：本仓库构建，或用 deb 里的 /usr/bin/inkvault
+- 便携 CLI：`cargo build --release -p dtj-cli`，产物 target/release/inkvault（deb 里只有 GUI）
+- 多台设备同步：在「同步设置」里填同一个文件夹 / WebDAV 目标；新设备在解锁界面点「从同步目标建库」
 """
 import urllib.error
 try:

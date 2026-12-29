@@ -292,6 +292,13 @@ article h1 { font-size: 24px; margin: 0 0 4px; }
 .conflict-side.side1 .conflict-label { background: #b8772b; }
 .conflict-take { padding: 4px 12px; font-size: 12px; }
 .conflict-take:disabled { opacity: 0.5; cursor: default; }
+button:disabled { opacity: 0.55; cursor: default; }
+button.link { background: none; border: none; padding: 0; color: var(--accent); font: inherit; }
+button.link:hover { filter: brightness(1.2); text-decoration: underline; }
+.row.tight { margin-top: 12px; align-items: center; }
+.overlay-card.wide .row.tight button { flex: 0 0 auto; }
+.overlay-card .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.row.tight .small { flex: 1; min-width: 0; }
 .conflict-content > :first-child { margin-top: 0; }
 .conflict-content > :last-child { margin-bottom: 0; }
 .view-title .badge { color: var(--danger); font-size: 13px; margin-left: 8px; }
