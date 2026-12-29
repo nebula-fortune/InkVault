@@ -36,7 +36,9 @@ echo "== 1) 全量测试 =="
 cargo test 2>&1 | grep -E 'FAILED' && { echo "测试失败"; exit 1; } || echo "测试通过"
 
 echo "== 2) 构建 + 打包（签名自动进行） =="
-export TAURI_SIGNING_PRIVATE_KEY_PATH="$KEY"
+# tauri-cli 只认 TAURI_SIGNING_PRIVATE_KEY = 私钥文件内容（*_PATH 变量在 2.11 里不生效，
+# 会报「found a public key, but no private key」然后打出没有 .sig 的包）
+export TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
 cargo build --release
 cargo tauri build --bundles deb
