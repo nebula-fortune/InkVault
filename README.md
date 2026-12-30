@@ -29,7 +29,8 @@ Copyright (C) 2026 DTCloud
 1. **GitHub Actions CI（推荐，已配置）**：仓库带 [release-windows.yml](.github/workflows/release-windows.yml)——把仓库镜像到 GitHub、在网页设置三个 Secrets（`TAURI_SIGNING_PRIVATE_KEY` = 签名私钥全文、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` = 空串、`GITEE_TOKEN` = Gitee 令牌），Actions 页面手动运行即可：自动测试 → 构建 NSIS → 签名 → 附件回传同名的 Gitee 发行版。CI 跑完后再执行一次 `SKIP_UPLOAD=1 scripts/release.sh <版本>`：只重算端点清单（签名取发行版上已发布的 `.sig`，并用公钥逐平台校验），Windows 条目才会出现。
 2. **Windows 机器**：装 [Rust](https://rustup.rs) + Windows 10/11（自带 WebView2），克隆仓库后：
    ```powershell
-   $env:TAURI_SIGNING_PRIVATE_KEY_PATH = "$env:USERPROFILE\.config\inkvault-signing\inkvault.key"
+   # 注意是私钥文件内容，不是路径：新版 tauri-cli 不认 TAURI_SIGNING_PRIVATE_KEY_PATH
+   $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content -Raw "$env:USERPROFILE\.config\inkvault-signing\inkvault.key"
    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
    cargo build --release          # CLI: target/release/inkvault.exe
    cargo tauri build --bundles nsis   # 安装器: target/release/bundle/nsis/
