@@ -1,11 +1,15 @@
 {
   "version": "0.3.0",
   "notes": "墨匣 InkVault v0.3.0",
-  "pub_date": "2026-12-30T00:36:55Z",
+  "pub_date": "2026-12-30T00:43:43Z",
   "platforms": {
     "linux-x86_64-deb": {
       "url": "https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v0.3.0/InkVault_0.3.0_amd64.deb",
       "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRkFTc1BCWUJSTUhhM3hVa1k0ZzNJUjN1S2pKS3lIWXNUNzJIVEJIdGJhYjJWcU1nbnZPYXV0SHhlb0ppaHZtL2F4TTRwT2tXL3FUd0tISkRsbG1id3FQcm85N29QQkFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTg5MTEwCWZpbGU6SW5rVmF1bHRfMC4zLjBfYW1kNjQuZGViCkcxc2NRdjZGeVg1dW9zWFJWNE1JMGNacHZXZTBSN0pnMER4RW1xNHVNZmV1Q3M3eHBYckdJUXkxMzFUZWlQTEloQjRuZm0yVGwvQ3FneUJxcnpsa0FnPT0K"
+    },
+    "linux-x86_64-appimage": {
+      "url": "https://github.com/nebula-fortune/InkVault/releases/download/v0.3.0/InkVault_0.3.0_amd64.AppImage",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRkFTc1BCWUJSTU5OalVzRFZJNGR3b2hWaFdDR29wdlVSTkpTZEpvWHhZcTFaWmVrd3krdTF1MVJxdVZEY2U5R2krUHdpOGlFTWhVamwrZjhIeHBySFlHa3dlKzhKVFFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTg5MzE2CWZpbGU6SW5rVmF1bHRfMC4zLjBfYW1kNjQuQXBwSW1hZ2UKbnBnNTkvd3d3VVF3Yms1VDBPOXFPOXFpdURnTllWMWNWOG1hM1lJVHBRY04waldBTFJxTDdCRUxMRzFvOFNwbVc2TjRjeHE1bys1dDRPaG1oSDU3RFE9PQo="
     },
     "windows-x86_64": {
       "url": "https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v0.3.0/InkVault_0.3.0_x64-setup.exe",
