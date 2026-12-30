@@ -11,7 +11,8 @@
 #       → 创建 Gitee 发行版 → 上传 deb/签名到 Gitee、AppImage 到 GitHub Releases
 #       → 更新仓库端点清单 → 推送
 # Windows 安装器不在这里构建：先把 main 推到 github 并手动触发 GitHub Actions
-# （它会把 NSIS 安装器附到同名 Gitee 发行版），跑完再跑本脚本，端点才会含 windows 条目。
+# （它会把 NSIS 安装器附到同名 Gitee 发行版），跑完再 `SKIP_UPLOAD=1 scripts/release.sh <版本>`
+# 重算端点清单，才会含 windows 条目。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -54,6 +55,11 @@ else
 fi
 echo "产物: $DEB / ${APPIMAGE:-（无 AppImage）}"
 
+# SKIP_UPLOAD=1：只重算端点清单（CI 把 Windows 安装器传上去之后补 windows 条目时用；
+# Gitee 附件接口不能按名字去重，整段重跑会在发行版里留下重复的 deb）
+if [ -n "${SKIP_UPLOAD:-}" ]; then
+  echo "== 3-4) SKIP_UPLOAD=1：跳过创建发行版和上传 =="
+else
 echo "== 3) 创建 Gitee 发行版（tag $TAG） =="
 python3 - "$VER" "$REPO_API" "$TOKEN" << 'PYEOF'
 import json, os, sys, urllib.error, urllib.request
@@ -157,6 +163,8 @@ if [ -n "$NSIS" ]; then
   upload "$NSIS.sig" text/plain
 else
   echo "（无 Windows NSIS 产物，跳过——Windows 构建见 README）"
+fi
+
 fi
 
 echo "== 5) 更新端点清单 updates/latest.json =="
