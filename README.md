@@ -26,7 +26,7 @@ Copyright (C) 2026 DTCloud
 
 自动更新在 Windows 上完整支持（NSIS 静默安装模式），但 **Windows 安装包必须在 Windows 环境构建**（MSVC 工具链无法在 Linux 原生运行）。三条路：
 
-1. **GitHub Actions CI（推荐，已配置）**：仓库带 [release-windows.yml](.github/workflows/release-windows.yml)——把仓库镜像到 GitHub、在网页设置三个 Secrets（`TAURI_SIGNING_PRIVATE_KEY` = 签名私钥全文、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` = 空串、`GITEE_TOKEN` = Gitee 令牌），Actions 页面手动运行即可：自动测试 → 构建 NSIS → 签名 → 附件回传 Gitee 发行版。
+1. **GitHub Actions CI（推荐，已配置）**：仓库带 [release-windows.yml](.github/workflows/release-windows.yml)——把仓库镜像到 GitHub、在网页设置三个 Secrets（`TAURI_SIGNING_PRIVATE_KEY` = 签名私钥全文、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` = 空串、`GITEE_TOKEN` = Gitee 令牌），Actions 页面手动运行即可：自动测试 → 构建 NSIS → 签名 → 附件回传同名的 Gitee 发行版。CI 跑完后再执行一次 `SKIP_UPLOAD=1 scripts/release.sh <版本>`：只重算端点清单（签名取发行版上已发布的 `.sig`，并用公钥逐平台校验），Windows 条目才会出现。
 2. **Windows 机器**：装 [Rust](https://rustup.rs) + Windows 10/11（自带 WebView2），克隆仓库后：
    ```powershell
    $env:TAURI_SIGNING_PRIVATE_KEY_PATH = "$env:USERPROFILE\.config\inkvault-signing\inkvault.key"
@@ -35,8 +35,7 @@ Copyright (C) 2026 DTCloud
    cargo tauri build --bundles nsis   # 安装器: target/release/bundle/nsis/
    ```
    把 `InkVault_<版本>_x64-setup.exe` 与 `.exe.sig` 放进 `target/release/bundle/nsis/` 后跑发版脚本，会自动加入端点清单。
-2. **Docker 交叉编译**（Linux 上）：`docker pull ghcr.io/tauri-apps/crosscompile-windows` 后按 [官方文档](https://v2.tauri.app/develop/windows/) 构建；镜像较大，需预留 ~10GB 磁盘。
-3. **CI**（如 GitHub Actions 镜像仓库，公开仓库免费 Windows runner）：设置一次永久自动化。
+3. **Docker 交叉编译**（Linux 上）：`docker pull ghcr.io/tauri-apps/crosscompile-windows` 后按 [官方文档](https://v2.tauri.app/develop/windows/) 构建；镜像较大，需预留 ~10GB 磁盘。
 
 注意：签名私钥（`inkvault.key`）在 Windows 机器上使用时同样不要提交进仓库。
 
@@ -53,7 +52,7 @@ GUI 内置更新器（minisign 签名校验，不可绕过）：
 - **检查**：主界面「⬇ 检查更新」按钮，启动后也会静默检查一次（发现新版本弹提示）
 - **安装**：确认后下载并安装（deb 走 `dpkg -i`，会弹系统授权窗口；AppImage 直接替换），完成后自动重启
 - **端点**：仓库内的 [updates/latest.json](updates/latest.json)（发版脚本自动更新），CLI 也可 `inkvault check-update` 手动查看
-- 发版人流程见 [scripts/release.sh](scripts/release.sh)（测试→构建→签名→上传→更新端点，一条命令）
+- 发版人流程见 [scripts/release.sh](scripts/release.sh)（测试→构建→签名→上传→更新端点→公钥校验，一条命令）；想单独核对线上清单，跑 `python3 scripts/verify_manifest.py`
 
 # 默认保管库
 

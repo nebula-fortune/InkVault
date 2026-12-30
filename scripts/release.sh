@@ -7,9 +7,10 @@
 #   2. GitHub 令牌: ~/.config/github-token（AppImage 放 GitHub Releases，需要 contents 读写）
 #   3. 签名私钥: ~/.config/inkvault-signing/inkvault.key（无密码）
 #   4. 工作区干净、main 已同步
+#   5. python3 的 cryptography 包（校验端点清单的签名用）
 # 流程: 测试 → 构建(release) → tauri 打包(deb+appimage, 自动签名)
 #       → 创建 Gitee 发行版 → 上传 deb/签名到 Gitee、AppImage 到 GitHub Releases
-#       → 更新仓库端点清单 → 推送
+#       → 更新仓库端点清单 → 用公钥校验清单 → 推送
 # Windows 安装器不在这里构建：先把 main 推到 github 并手动触发 GitHub Actions
 # （它会把 NSIS 安装器附到同名 Gitee 发行版），跑完再 `SKIP_UPLOAD=1 scripts/release.sh <版本>`
 # 重算端点清单，才会含 windows 条目。
@@ -25,14 +26,24 @@ GH_TOKEN_FILE="$HOME/.config/github-token"
 GH_REPO_API="https://api.github.com/repos/nebula-fortune/InkVault"
 GH_UPLOAD_API="https://uploads.github.com/repos/nebula-fortune/InkVault"
 
-[ -f "$KEY" ] || { echo "缺少签名私钥: $KEY"; exit 1; }
-[ -f "$TOKEN_FILE" ] || { echo "缺少 Gitee 令牌: $TOKEN_FILE"; exit 1; }
-TOKEN=$(cat "$TOKEN_FILE")
+# SKIP_UPLOAD=1：只重算并校验端点清单（CI 把 Windows 安装器传上去之后补 windows 条目时用）。
+# 不测试、不打包——重打的 deb/AppImage 不是逐字节可复现的，拿新签名写清单会对不上已发布的文件；
+# 而且 Gitee 附件接口不能按名字去重，整段重跑会在发行版里留下重复的 deb
+SKIP="${SKIP_UPLOAD:-}"
+if [ -z "$SKIP" ]; then
+  [ -f "$KEY" ] || { echo "缺少签名私钥: $KEY"; exit 1; }
+  [ -f "$TOKEN_FILE" ] || { echo "缺少 Gitee 令牌: $TOKEN_FILE"; exit 1; }
+  TOKEN=$(cat "$TOKEN_FILE")
+fi
 
 echo "== 0) 版本一致性 =="
 grep -q "version = \"$VER\"" Cargo.toml || { echo "请先把 Cargo.toml workspace.version 改成 $VER"; exit 1; }
 grep -q "\"version\": \"$VER\"" crates/app/tauri.conf.json || { echo "请同步 crates/app/tauri.conf.json 的 version"; exit 1; }
 
+DEB=""; APPIMAGE=""
+if [ -n "$SKIP" ]; then
+  echo "== 1-2) SKIP_UPLOAD=1：跳过测试和构建 =="
+else
 echo "== 1) 全量测试 =="
 cargo test 2>&1 | grep -E 'FAILED' && { echo "测试失败"; exit 1; } || echo "测试通过"
 
@@ -54,12 +65,9 @@ else
   echo "⚠ AppImage 打包失败，跳过（本次发行版仅 deb；自动更新对 deb 安装完全可用）"
 fi
 echo "产物: $DEB / ${APPIMAGE:-（无 AppImage）}"
+fi
 
-# SKIP_UPLOAD=1：只重算端点清单（CI 把 Windows 安装器传上去之后补 windows 条目时用；
-# Gitee 附件接口不能按名字去重，整段重跑会在发行版里留下重复的 deb）
-if [ -n "${SKIP_UPLOAD:-}" ]; then
-  echo "== 3-4) SKIP_UPLOAD=1：跳过创建发行版和上传 =="
-else
+if [ -z "$SKIP" ]; then
 echo "== 3) 创建 Gitee 发行版（tag $TAG） =="
 python3 - "$VER" "$REPO_API" "$TOKEN" << 'PYEOF'
 import json, os, sys, urllib.error, urllib.request
@@ -168,41 +176,44 @@ fi
 fi
 
 echo "== 5) 更新端点清单 updates/latest.json =="
-SIG_DEB=$(cat "$DEB.sig")
-SIG_APP=$(if [ -n "$APPIMAGE" ]; then cat "$APPIMAGE.sig"; fi)
+# 清单里的签名必须对应「已发布」的那份文件：本次刚打包上传的用本地 .sig，其余从发行版下载 .sig
+# （signature 就是 .sig 文件内容：base64 包着的 minisign 文本，更新器自己解）
+SIG_DEB=""; SIG_APP=""; SIG_NSIS=""
+[ -n "$DEB" ] && SIG_DEB=$(cat "$DEB.sig")
+[ -n "$APPIMAGE" ] && SIG_APP=$(cat "$APPIMAGE.sig")
+[ -z "$SKIP" ] && [ -f "target/release/bundle/nsis/InkVault_${VER}_x64-setup.exe.sig" ] \
+  && SIG_NSIS=$(cat "target/release/bundle/nsis/InkVault_${VER}_x64-setup.exe.sig")
 PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-python3 - "$VER" "$SIG_DEB" "$SIG_APP" "$PUB_DATE" << 'PYEOF'
-import json, os, sys, urllib.request
-ver, sig_deb, sig_app, date = sys.argv[1:]
+python3 - "$VER" "$SIG_DEB" "$SIG_APP" "$SIG_NSIS" "$PUB_DATE" << 'PYEOF'
+import base64, json, sys, urllib.request
+ver, sig_deb, sig_app, sig_nsis, date = sys.argv[1:]
 # deb / NSIS（小文件）→ Gitee；AppImage（110MB，超 Gitee 100MB 附件上限）→ GitHub Releases
 base_gitee = f"https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v{ver}"
 base_github = f"https://github.com/nebula-fortune/InkVault/releases/download/v{ver}"
-if not sig_app:
-    # 本地没构建 AppImage（或没构建成功）：用 GitHub Releases 上 CI 构建的那个的签名
+def fetch_sig(url, what):
+    # 下载失败或下到的不是签名（比如 HTML 错误页）都当作没有：宁可少一个平台，不写坏条目
     try:
-        sig_app = urllib.request.urlopen(f"{base_github}/InkVault_{ver}_amd64.AppImage.sig", timeout=60).read().decode()
-        print("已从 GitHub Releases 下载 AppImage 签名用于端点清单")
+        s = urllib.request.urlopen(url, timeout=60).read().decode().strip()
+        ok = base64.b64decode(s, validate=True).decode().startswith("untrusted comment:")
     except Exception as e:
-        print("AppImage 签名获取失败（端点将不含 appimage 条目）:", e)
-platforms = {
+        print(f"{what} 签名获取失败（端点将不含 {what} 条目）:", e)
+        return ""
+    if not ok:
+        print(f"{what} 签名内容不是 minisign 签名（端点将不含 {what} 条目）: {url}")
+        return ""
+    print(f"已下载 {what} 的签名: {url.rsplit('/', 1)[-1]}")
+    return s
+platforms = {}
+sig_deb = sig_deb or fetch_sig(f"{base_gitee}/InkVault_{ver}_amd64.deb.sig", "deb")
+if sig_deb:
     # 更新器按安装形态先找 linux-x86_64-<installer>，找不到再退回 linux-x86_64
-    "linux-x86_64-deb": {"url": f"{base_gitee}/InkVault_{ver}_amd64.deb", "signature": sig_deb},
-}
+    platforms["linux-x86_64-deb"] = {"url": f"{base_gitee}/InkVault_{ver}_amd64.deb", "signature": sig_deb}
+sig_app = sig_app or fetch_sig(f"{base_github}/InkVault_{ver}_amd64.AppImage.sig", "AppImage")
 if sig_app:
     platforms["linux-x86_64-appimage"] = {"url": f"{base_github}/InkVault_{ver}_amd64.AppImage", "signature": sig_app}
-# Windows 安装器由 GitHub CI 附到发行版：签名优先取本地，没有就从 Gitee 拉；
-# CI 还没跑完时端点先不含 windows 条目，跑完后重跑一遍本脚本即可补上（发行版会复用）
-sig_nsis = ""
-local_sig = f"target/release/bundle/nsis/InkVault_{ver}_x64-setup.exe.sig"
-if os.path.exists(local_sig):
-    sig_nsis = open(local_sig, encoding="utf-8").read()
-else:
-    url = f"{base_gitee}/InkVault_{ver}_x64-setup.exe.sig"
-    try:
-        sig_nsis = urllib.request.urlopen(url, timeout=60).read().decode()
-        print("已从 Gitee 下载 NSIS 签名用于端点清单")
-    except Exception as e:
-        print("NSIS 签名获取失败（端点将不含 windows 条目，CI 跑完后重跑本脚本）:", e)
+# Windows 安装器由 GitHub CI 附到发行版；CI 还没跑完时端点先不含 windows 条目，
+# 跑完后 `SKIP_UPLOAD=1` 重跑本脚本即可补上（发行版会复用）
+sig_nsis = sig_nsis or fetch_sig(f"{base_gitee}/InkVault_{ver}_x64-setup.exe.sig", "NSIS")
 if sig_nsis:
     platforms["windows-x86_64"] = {"url": f"{base_gitee}/InkVault_{ver}_x64-setup.exe", "signature": sig_nsis}
 m = {"version": ver, "notes": f"墨匣 InkVault v{ver}", "pub_date": date, "platforms": platforms}
@@ -211,9 +222,18 @@ with open("updates/latest.json", "w", encoding="utf-8") as f:
 print("端点清单平台:", ", ".join(platforms))
 PYEOF
 
+echo "== 5b) 按公钥校验端点清单（和更新器的校验一致；文件按清单里的 URL 下载，本次刚上传的用本地文件） =="
+VERIFY_ARGS=()
+[ -n "$DEB" ] && VERIFY_ARGS+=(--local "linux-x86_64-deb=$DEB")
+[ -n "$APPIMAGE" ] && VERIFY_ARGS+=(--local "linux-x86_64-appimage=$APPIMAGE")
+python3 scripts/verify_manifest.py updates/latest.json crates/app/tauri.conf.json "${VERIFY_ARGS[@]}"
+
 echo "== 6) 提交并推送端点清单 =="
 git add updates/latest.json
-git commit -m "chore: 更新端点清单 → v$VER"
+if git diff --cached --quiet; then
+  echo "端点清单无变化"
+else
+  git commit -m "chore: 更新端点清单 → v$VER"
+fi
 git push
 echo "✅ v$VER 发布完成: https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/tag/$TAG"
-echo "（AppImage 的下载 URL 需与端点清单核对一次：uploads 里 AppImage 的 browser_download_url 若因文件名不同而不同，请手动改 updates/latest.json 后再推）"
