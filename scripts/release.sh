@@ -43,6 +43,9 @@ grep -q "\"version\": \"$VER\"" crates/app/tauri.conf.json || { echo "请同步 
 DEB=""; APPIMAGE=""
 if [ -n "$SKIP" ]; then
   echo "== 1-2) SKIP_UPLOAD=1：跳过测试和构建 =="
+  # 本地若还留着上次打包的同版本产物，5b 校验时拿来代替下载（清单签名和它的 .sig 一致才会用）
+  DEB=$(ls target/release/bundle/deb/*_${VER}_amd64.deb 2>/dev/null | head -1 || true)
+  APPIMAGE=$(ls target/release/bundle/appimage/*_${VER}_amd64.AppImage 2>/dev/null | head -1 || true)
 else
 echo "== 1) 全量测试 =="
 cargo test 2>&1 | grep -E 'FAILED' && { echo "测试失败"; exit 1; } || echo "测试通过"
@@ -179,53 +182,90 @@ echo "== 5) 更新端点清单 updates/latest.json =="
 # 清单里的签名必须对应「已发布」的那份文件：本次刚打包上传的用本地 .sig，其余从发行版下载 .sig
 # （signature 就是 .sig 文件内容：base64 包着的 minisign 文本，更新器自己解）
 SIG_DEB=""; SIG_APP=""; SIG_NSIS=""
-[ -n "$DEB" ] && SIG_DEB=$(cat "$DEB.sig")
-[ -n "$APPIMAGE" ] && SIG_APP=$(cat "$APPIMAGE.sig")
-[ -z "$SKIP" ] && [ -f "target/release/bundle/nsis/InkVault_${VER}_x64-setup.exe.sig" ] \
-  && SIG_NSIS=$(cat "target/release/bundle/nsis/InkVault_${VER}_x64-setup.exe.sig")
+if [ -z "$SKIP" ]; then
+  SIG_DEB=$(cat "$DEB.sig")
+  [ -n "$APPIMAGE" ] && SIG_APP=$(cat "$APPIMAGE.sig")
+  [ -f "target/release/bundle/nsis/InkVault_${VER}_x64-setup.exe.sig" ] \
+    && SIG_NSIS=$(cat "target/release/bundle/nsis/InkVault_${VER}_x64-setup.exe.sig")
+fi
 PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 python3 - "$VER" "$SIG_DEB" "$SIG_APP" "$SIG_NSIS" "$PUB_DATE" << 'PYEOF'
-import base64, json, sys, urllib.request
+import base64, json, subprocess, sys, time, urllib.request
 ver, sig_deb, sig_app, sig_nsis, date = sys.argv[1:]
 # deb / NSIS（小文件）→ Gitee；AppImage（110MB，超 Gitee 100MB 附件上限）→ GitHub Releases
 base_gitee = f"https://gitee.com/zhongyifeng-git-reporter/dt_joplin/releases/download/v{ver}"
 base_github = f"https://github.com/nebula-fortune/InkVault/releases/download/v{ver}"
-def fetch_sig(url, what):
-    # 下载失败或下到的不是签名（比如 HTML 错误页）都当作没有：宁可少一个平台，不写坏条目
+def fetch(url, attempts=3, timeout=60):
+    last = None
+    for _ in range(attempts):
+        try:
+            return urllib.request.urlopen(url, timeout=timeout).read()
+        except Exception as e:
+            last = e
+            time.sleep(3)
+    raise last
+def looks_like_sig(s):
     try:
-        s = urllib.request.urlopen(url, timeout=60).read().decode().strip()
-        ok = base64.b64decode(s, validate=True).decode().startswith("untrusted comment:")
-    except Exception as e:
-        print(f"{what} 签名获取失败（端点将不含 {what} 条目）:", e)
-        return ""
-    if not ok:
-        print(f"{what} 签名内容不是 minisign 签名（端点将不含 {what} 条目）: {url}")
-        return ""
-    print(f"已下载 {what} 的签名: {url.rsplit('/', 1)[-1]}")
-    return s
-platforms = {}
-sig_deb = sig_deb or fetch_sig(f"{base_gitee}/InkVault_{ver}_amd64.deb.sig", "deb")
-if sig_deb:
+        return base64.b64decode(s, validate=True).decode().startswith("untrusted comment:")
+    except Exception:
+        return False
+# 签名下载失败时沿用清单历史里的条目（同版本、同一下载地址），不让网络抖动把平台弄丢
+def previous(platform, url):
+    try:
+        revs = subprocess.check_output(["git", "log", "-n", "20", "--format=%H", "--", "updates/latest.json"], text=True).split()
+    except Exception:
+        return None
+    for rev in revs:
+        try:
+            p = json.loads(subprocess.check_output(["git", "show", f"{rev}:updates/latest.json"]))
+        except Exception:
+            continue
+        e = p.get("platforms", {}).get(platform)
+        if p.get("version") == ver and e and e.get("url") == url and looks_like_sig(e.get("signature", "")):
+            return e
+    return None
+# 平台 → (文件名, 下载基址, 本次打包得到的本地签名)；Windows 安装器由 GitHub CI 附到发行版，
+# CI 还没跑完时端点先不含 windows 条目，跑完后 `SKIP_UPLOAD=1` 重跑本脚本即可补上（发行版会复用）
+artifacts = {
     # 更新器按安装形态先找 linux-x86_64-<installer>，找不到再退回 linux-x86_64
-    platforms["linux-x86_64-deb"] = {"url": f"{base_gitee}/InkVault_{ver}_amd64.deb", "signature": sig_deb}
-sig_app = sig_app or fetch_sig(f"{base_github}/InkVault_{ver}_amd64.AppImage.sig", "AppImage")
-if sig_app:
-    platforms["linux-x86_64-appimage"] = {"url": f"{base_github}/InkVault_{ver}_amd64.AppImage", "signature": sig_app}
-# Windows 安装器由 GitHub CI 附到发行版；CI 还没跑完时端点先不含 windows 条目，
-# 跑完后 `SKIP_UPLOAD=1` 重跑本脚本即可补上（发行版会复用）
-sig_nsis = sig_nsis or fetch_sig(f"{base_gitee}/InkVault_{ver}_x64-setup.exe.sig", "NSIS")
-if sig_nsis:
-    platforms["windows-x86_64"] = {"url": f"{base_gitee}/InkVault_{ver}_x64-setup.exe", "signature": sig_nsis}
+    "linux-x86_64-deb": (f"InkVault_{ver}_amd64.deb", base_gitee, sig_deb),
+    "linux-x86_64-appimage": (f"InkVault_{ver}_amd64.AppImage", base_github, sig_app),
+    "windows-x86_64": (f"InkVault_{ver}_x64-setup.exe", base_gitee, sig_nsis),
+}
+platforms = {}
+for platform, (fname, base, local) in artifacts.items():
+    entry = {"url": f"{base}/{fname}", "signature": local}
+    if not local:
+        try:
+            s = fetch(f"{base}/{fname}.sig").decode().strip()
+            if not looks_like_sig(s):
+                raise ValueError("下到的内容不是 minisign 签名")
+            entry["signature"] = s
+            print(f"已下载 {platform} 的签名: {fname}.sig")
+        except Exception as e:
+            old = previous(platform, entry["url"])
+            if old:
+                entry = old
+                print(f"⚠ {platform} 的签名下载失败（{e}），沿用清单历史里同版本的签名")
+            else:
+                print(f"{platform} 签名获取失败（端点将不含这一条）: {e}")
+                continue
+    platforms[platform] = entry
 m = {"version": ver, "notes": f"墨匣 InkVault v{ver}", "pub_date": date, "platforms": platforms}
 with open("updates/latest.json", "w", encoding="utf-8") as f:
     f.write(json.dumps(m, ensure_ascii=False, indent=2))
 print("端点清单平台:", ", ".join(platforms))
 PYEOF
 
-echo "== 5b) 按公钥校验端点清单（和更新器的校验一致；文件按清单里的 URL 下载，本次刚上传的用本地文件） =="
+echo "== 5b) 按公钥校验端点清单（和更新器的校验一致；有同签名的本地文件就用本地的并核对线上大小，否则按清单 URL 下载） =="
 VERIFY_ARGS=()
-[ -n "$DEB" ] && VERIFY_ARGS+=(--local "linux-x86_64-deb=$DEB")
-[ -n "$APPIMAGE" ] && VERIFY_ARGS+=(--local "linux-x86_64-appimage=$APPIMAGE")
+manifest_sig() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["platforms"].get(sys.argv[2], {}).get("signature", ""))' updates/latest.json "$1"; }
+for pair in "linux-x86_64-deb:$DEB" "linux-x86_64-appimage:$APPIMAGE"; do
+  p=${pair%%:*}; f=${pair#*:}
+  if [ -n "$f" ] && [ "$(cat "$f.sig")" = "$(manifest_sig "$p")" ]; then
+    VERIFY_ARGS+=(--local "$p=$f")
+  fi
+done
 python3 scripts/verify_manifest.py updates/latest.json crates/app/tauri.conf.json "${VERIFY_ARGS[@]}"
 
 echo "== 6) 提交并推送端点清单 =="

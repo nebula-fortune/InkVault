@@ -6,13 +6,15 @@ BLAKE2b-512，再验「签名 + 信任注释」的全局签名；签名里带 ve
 
 用法: scripts/verify_manifest.py [清单] [tauri.conf.json] [--local 平台=文件 ...]
   文件默认按清单里的 URL 下载（核对线上状态）；--local 用本地文件代替下载
-  （刚打包上传完时用）。退出码 0 = 全部有效，1 = 有平台下载失败或校验失败。
+  （刚打包上传完时用；仍会 HEAD 清单里的地址核对线上文件大小）。
+  退出码 0 = 全部有效，1 = 有平台下载失败或校验失败。
 依赖: python3 的 cryptography
 """
 import base64
 import hashlib
 import json
 import sys
+import time
 import urllib.request
 
 try:
@@ -21,6 +23,19 @@ except ImportError:  # pragma: no cover
     sys.exit("缺少 cryptography 包（pip install cryptography），无法校验签名")
 
 PREFIX_TC = "trusted comment: "
+UA = {"User-Agent": "inkvault-verify"}
+
+
+def request(url, method="GET", attempts=3, timeout=120):
+    """带重试的请求；返回响应对象（重定向自动跟随）"""
+    last = None
+    for _ in range(attempts):
+        try:
+            return urllib.request.urlopen(urllib.request.Request(url, headers=UA, method=method), timeout=timeout)
+        except Exception as e:  # noqa: BLE001
+            last = e
+            time.sleep(3)
+    raise last
 
 
 def decode_lines(b64):
@@ -59,10 +74,26 @@ def verify(pubkey_b64, sig_b64, data, announced_version):
     return tc, key_id.hex()
 
 
+def check_remote_size(url, local_size):
+    """用 HEAD 核对线上文件大小和本地文件一致；拿不到 Content-Length 就提示一下"""
+    with request(url, method="HEAD") as r:
+        remote = r.headers.get("Content-Length")
+    if remote is None:
+        return "（线上未报 Content-Length，大小未核对）"
+    if int(remote) != local_size:
+        raise ValueError(f"线上文件大小 {remote} ≠ 本地 {local_size}")
+    return f"，线上大小一致"
+
+
 def main():
-    args = sys.argv[1:]
-    local = dict(a[len("--local "):].split("=", 1) for a in args if a.startswith("--local "))
-    positional = [a for a in args if not a.startswith("--local ")]
+    local, positional = {}, []
+    it = iter(sys.argv[1:])
+    for a in it:
+        if a == "--local":
+            platform, path = next(it).split("=", 1)
+            local[platform] = path
+        else:
+            positional.append(a)
     manifest_path = positional[0] if positional else "updates/latest.json"
     conf_path = positional[1] if len(positional) > 1 else "crates/app/tauri.conf.json"
     manifest = json.load(open(manifest_path, encoding="utf-8"))
@@ -70,18 +101,18 @@ def main():
     ver = manifest["version"]
     rc = 0
     for platform, entry in manifest["platforms"].items():
+        src = entry["url"]
         try:
             if platform in local:
                 with open(local[platform], "rb") as f:
                     data = f.read()
                 src = f"本地 {local[platform]}"
             else:
-                req = urllib.request.Request(entry["url"], headers={"User-Agent": "inkvault-verify"})
-                with urllib.request.urlopen(req, timeout=600) as r:
+                with request(entry["url"]) as r:
                     data = r.read()
-                src = entry["url"]
             tc, kid = verify(pubkey, entry["signature"], data, ver)
-            print(f"  ✓ {platform}: 签名有效（{len(data) // 1024 // 1024} MB，key {kid}；{tc}）")
+            note = check_remote_size(entry["url"], len(data)) if platform in local else ""
+            print(f"  ✓ {platform}: 签名有效（{len(data) // 1024 // 1024} MB，key {kid}；{tc}）{note}")
         except Exception as e:  # noqa: BLE001
             rc = 1
             print(f"  ✗ {platform}: 失败 — {type(e).__name__}: {e}\n      来源: {src}")
